@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Deckarr — Electronic Music, Mix Series &amp; AI DJ Automix</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2.4.3" />
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("compilarr_theme") || "asot";
+        document.documentElement.setAttribute("data-theme", t);
+        if (localStorage.getItem("compilarr_sidebar_collapsed") === "1") {
+          document.documentElement.classList.add("sidebar-collapsed");
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/styles.css?v=2.6.0" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="40" height="40">
+            <defs>
+              <linearGradient id="deckRing" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" style="stop-color:var(--accent)"/>
+                <stop offset="100%" style="stop-color:var(--accent-2)"/>
+              </linearGradient>
+              <radialGradient id="sbVinyl" cx="45%" cy="40%" r="58%">
+                <stop offset="0%" stop-color="#38445c"/>
+                <stop offset="55%" stop-color="#1b2333"/>
+                <stop offset="88%" stop-color="#273247"/>
+                <stop offset="100%" stop-color="#141b28"/>
+              </radialGradient>
+              <linearGradient id="sbLabel" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" style="stop-color:var(--accent)"/>
+                <stop offset="100%" style="stop-color:var(--accent-2)"/>
+              </linearGradient>
+            </defs>
+            <!-- Outer glowing CDJ / Deck platter ring (adapts to active Trance theme!) -->
+            <circle cx="32" cy="32" r="29.5" fill="url(#sbVinyl)" stroke="url(#deckRing)" stroke-width="2.6"/>
+            <!-- Technics / CDJ strobe dots around rim -->
+            <circle cx="32" cy="32" r="26.2" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="1.6 3.5"/>
+            <!-- Visible vinyl grooves -->
+            <circle cx="32" cy="32" r="22.5" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="0.8"/>
+            <circle cx="32" cy="32" r="19.0" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="0.8"/>
+            <circle cx="32" cy="32" r="15.8" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="0.8"/>
+            <!-- Specular platter sheen -->
+            <path d="M 9 16 A 28 28 0 0 1 28 4 L 32 32 Z" fill="#ffffff" fill-opacity="0.18"/>
+            <path d="M 55 48 A 28 28 0 0 1 36 60 L 32 32 Z" style="fill:var(--accent)" fill-opacity="0.22"/>
+            <!-- Bright theme-colored center label -->
+            <circle cx="32" cy="32" r="11.5" fill="url(#sbLabel)" stroke="#ffffff" stroke-opacity="0.65" stroke-width="1.2"/>
+            <circle cx="32" cy="32" r="7.8" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="0.8" stroke-dasharray="2.4 1.6"/>
+            <!-- Crisp spindle -->
+            <circle cx="32" cy="32" r="3.0" fill="#0b0f17" stroke="#ffffff" stroke-opacity="0.9" stroke-width="1.2"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Deckarr</div>
+          <div class="brand-sub">Series • Compilations • DJ Decks</div>
+        </div>
+      </div>
+
+      <nav class="nav-menu" id="nav-menu">
+        <div class="nav-section-label">Library Folders</div>
+        <button class="nav-item active" data-view="folder-artist">
+          <span class="nav-icon">&#128191;</span>
+          <span>Artist Albums</span>
+          <span class="nav-badge" id="badge-artist">0</span>
+        </button>
+        <button class="nav-item" data-view="folder-mixed">
+          <span class="nav-icon">&#127911;</span>
+          <span>Series (Mixed)</span>
+          <span class="nav-badge accent" id="badge-mixed">0</span>
+        </button>
+        <button class="nav-item" data-view="folder-unmixed">
+          <span class="nav-icon">&#127898;</span>
+          <span>Series (Unmixed)</span>
+          <span class="nav-badge" id="badge-unmixed">0</span>
+        </button>
+        <button class="nav-item" data-view="folder-comp">
+          <span class="nav-icon">&#128230;</span>
+          <span>Compilations</span>
+          <span class="nav-badge warn" id="badge-comp">0</span>
+        </button>
+        <button class="nav-item" data-view="loose">
+          <span class="nav-icon">&#127925;</span>
+          <span>Loose Tracks</span>
+          <span class="nav-badge danger hidden" id="badge-dupes">0</span>
+        </button>
+
+        <button class="sidebar-autodj-btn" id="sidebar-autodj-btn" onclick="startInfiniteAutoDj()" title="Automatically pick harmonically matched BPM &amp; Camelot Key tracks from your entire library and mix them seamlessly like a Trance DJ!">
+          <span>&#127911; Start Auto DJ</span>
+          <span class="autodj-pill-tag">MIX</span>
+        </button>
+
+        <div class="nav-section-label" style="margin-top:10px;">Management</div>
+        <button class="nav-item" data-view="add">
+          <span class="nav-icon">&#10133;</span>
+          <span>Add New</span>
+        </button>
+        <button class="nav-item" data-view="wanted">
+          <span class="nav-icon">&#128269;</span>
+          <span>Wanted / Missing</span>
+          <span class="nav-badge warn" id="badge-wanted">0</span>
+        </button>
+        <button class="nav-item" data-view="calendar">
+          <span class="nav-icon">&#128197;</span>
+          <span>Calendar / New</span>
+        </button>
+        <button class="nav-item" data-view="activity">
+          <span class="nav-icon">&#8645;</span>
+          <span>Activity &amp; Queue</span>
+          <span class="nav-badge accent" id="badge-queue">0</span>
+        </button>
+        <button class="nav-item" data-view="import">
+          <span class="nav-icon">&#128193;</span>
+          <span>Manual Import</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-icon">&#9881;</span>
+          <span>Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="stat-pill">
+          <span>Imported / Curated</span>
+          <strong id="stat-imported">0 / 0</strong>
+        </div>
+        <div class="stat-pill">
+          <span>Indexers / Clients</span>
+          <strong id="stat-stack">0 / 0</strong>
+        </div>
+        <div class="version-line" id="app-version">v2.6.0</div>
+      </div>
+    </aside>
+
+    <!-- Main workspace -->
+    <main class="main-content">
+      <header class="topbar">
+        <div class="topbar-left-wrap">
+          <button class="sidebar-toggle-btn" id="sidebar-toggle-btn" onclick="toggleSidebar()" title="Menu verbergen / tonen (sneltoets: [)" aria-label="Toggle sidebar">&#9776;</button>
+          <div class="topbar-left">
+            <h1 id="page-title">Library</h1>
+            <p id="page-subtitle">Manage Mix Series (Mixed &amp; Unmixed), Compilations, Artists, and Loose Tracks.</p>
+          </div>
+        </div>
+        <div class="topbar-actions" id="topbar-actions"></div>
+      </header>
+
+      <div class="job-banner hidden" id="job-banner">
+        <div class="job-banner-top">
+          <div>
+            <strong id="job-banner-title">Fetching Official Tracklists...</strong>
+            <span class="muted" id="job-banner-detail" style="margin-left:10px;"></span>
+          </div>
+          <button class="btn btn-sm btn-danger" onclick="cancelBulkTracklistJob()">Cancel</button>
+        </div>
+        <div class="progress-track" style="margin-top:8px;">
+          <div class="progress-fill" id="job-banner-fill" style="width:0%"></div>
+        </div>
+      </div>
+
+      <section class="view-container" id="view-container">
+        <div class="loading-state">Loading Deckarr...</div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Collapsible Audiophile DSP & Trance DJ Automix Studio Drawer -->
+  <div class="dsp-drawer hidden" id="dsp-drawer">
+    <div class="dsp-drawer-header">
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <strong>&#127911; Audio Engine — DJ Automix &amp; Advanced DSP</strong>
+        <div class="pill-group" id="dsp-drawer-tabs">
+          <button class="pill-btn active" data-dsp-tab="automix" onclick="switchDspDrawerTab('automix')">Playback &amp; DJ Automix</button>
+          <button class="pill-btn" data-dsp-tab="eq" onclick="switchDspDrawerTab('eq')">10-Band EQ &amp; DSP</button>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <canvas id="dsp-spectrum-canvas" width="160" height="30" class="dsp-mini-spec" title="Live audio output spectrum"></canvas>
+        <button class="btn-icon" onclick="toggleDspDrawer(false)" title="Close studio drawer">&times;</button>
+      </div>
+    </div>
+    <div class="dsp-drawer-body" id="dsp-drawer-body"></div>
+  </div>
+
+  <!-- Full-Width djay Pro TrackSense Dual-Deck Waveform Audio Player -->
+  <div class="audio-bar hidden" id="audio-bar">
+    <audio id="audio-player" preload="auto" crossorigin="anonymous"></audio>
+    <audio id="audio-player-b" preload="auto" crossorigin="anonymous"></audio>
+
+    <div class="player-wave-row">
+      <span class="player-time" id="player-time-cur">0:00</span>
+      <div class="waveform-wrap" id="waveform-wrap" title="Click to seek • Shift+Click = set IN cue • Alt+Click = set OUT cue">
+        <canvas id="waveform-canvas"></canvas>
+        <div class="waveform-tooltip hidden" id="waveform-tooltip">0:00</div>
+      </div>
+      <span class="player-time" id="player-time-tot">0:00</span>
+    </div>
+
+    <div class="player-controls-row">
+      <div class="player-left">
+        <div class="player-transport">
+          <button class="player-btn" id="player-prev" title="Previous track">&#9198;</button>
+          <button class="player-btn player-play" id="player-play" title="Play / Pause">&#9654;</button>
+          <button class="player-btn" id="player-next" title="Next track">&#9197;</button>
+        </div>
+        <div class="player-meta">
+          <div class="player-title" id="audio-bar-title">No track loaded</div>
+          <div class="player-sub">
+            <span class="badge badge-downloading" id="player-bpm-badge">— BPM</span>
+            <span class="badge badge-unmixed" id="player-key-badge" style="display:none;"></span>
+            <span class="badge" id="player-transcode-badge" style="display:none;"></span>
+            <span class="chip" id="player-format-badge" style="display:none;"></span>
+            <span class="muted" id="player-queue-pos"></span>
+            <span class="player-mix-status hidden" id="player-mix-status"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="player-right">
+        <button class="btn btn-sm player-dsp-pill player-cue-in" onclick="saveCurrentTrackCue('in')" title="Set Mix-IN cuepoint at current playhead (or Shift+Click anywhere on waveform)">[ IN</button>
+        <button class="btn btn-sm player-dsp-pill player-cue-out" onclick="saveCurrentTrackCue('out')" title="Set Mix-OUT cuepoint at current playhead (or Alt+Click anywhere on waveform)">OUT ]</button>
+        <button class="btn btn-sm player-dsp-pill player-mix-now" id="player-mix-now-btn" onclick="triggerDjMixNow()" title="Start a live Beatmatched Bass-Swap DJ transition into the next track on the very next downbeat!">&#127899; Mix Now</button>
+        <button class="btn btn-sm player-dsp-pill" id="player-mode-btn" onclick="toggleDspDrawer(null, 'automix')" title="Configure Gapless, Crossfade &amp; DJ Automix (Beatmatch + Bass-Swap)">Gapless</button>
+        <button class="btn btn-sm player-dsp-pill" id="player-dsp-btn" onclick="toggleDspDrawer(null, 'eq')" title="Open 10-Band EQ, ReplayGain, Crossfeed &amp; Direct Bypass">EQ / DSP</button>
+        <button class="player-btn" id="player-mute" title="Mute / Unmute">&#128266;</button>
+        <input type="range" id="player-volume" class="player-vol-slider" min="0" max="1" step="0.02" value="0.9" title="Volume" />
+        <button class="btn-icon" id="audio-bar-close" title="Close player">&times;</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Reusable Modal -->
+  <div class="modal-backdrop hidden" id="modal-backdrop">
+    <div class="modal-dialog" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-title">Modal</h2>
+          <p id="modal-subtitle" class="muted"></p>
+        </div>
+        <button class="btn-icon" id="modal-close" title="Close">&times;</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-footer" id="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Toast notifications -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="/static/audio_engine.js?v=2.6.0"></script>
+  <script src="/static/app.js?v=2.6.0"></script>
+</body>
+</html>

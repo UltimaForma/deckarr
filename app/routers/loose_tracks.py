@@ -1,0 +1,833 @@
+"""Loose Tracks duplicate inspector, bulk delete, release curation, library scan, and local media preview."""
+
+import asyncio
+import logging
+import random
+import re
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models import AudioAnalysisCache, LooseTrackCache, Release
+from app.schemas import (
+    ApplyLooseTrackIdentityRequest,
+    BatchDeleteLooseTracksRequest,
+    CurateTracksRequest,
+    DeleteLooseTrackRequest,
+)
+from app.services.audio_analyzer import (
+    analyze_audio_file,
+    cancel_analysis_job,
+    get_analysis_job_status,
+    start_loose_analysis_job,
+)
+from app.services.cue_parser import find_cue_for_audio_file
+from app.services.fingerprint import (
+    cancel_fingerprint_job,
+    get_fingerprint_job_status,
+    identify_track_acoustically,
+    start_loose_fingerprint_job,
+)
+from app.services.importer import AUDIO_EXTENSIONS
+from app.services.library_scanner import scan_existing_library
+from app.services.loose_tracks import (
+    apply_clean_loose_tracks,
+    apply_loose_track_identity,
+    curate_release_to_loose_tracks,
+    delete_loose_track_file,
+    delete_loose_tracks_batch,
+    get_loose_tracks_dir,
+    list_release_local_files,
+    preview_clean_loose_tracks,
+    scan_loose_tracks_and_duplicates,
+)
+from app.utils import get_setting
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api", tags=["loose-tracks"])
+
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+
+
+def _allowed_media_roots(db: Session) -> list[Path]:
+    roots = [
+        Path(get_setting(db, "root_folder", "./music")).resolve(),
+        Path(get_setting(db, "downloads_folder", "./downloads")).resolve(),
+    ]
+    for key in (
+        "folder_artist_albums",
+        "folder_series_mixed",
+        "folder_series_unmixed",
+        "folder_compilations",
+        "folder_loose_tracks",
+    ):
+        raw = get_setting(db, key, "").strip()
+        if raw and Path(raw).is_absolute():
+            roots.append(Path(raw).resolve())
+    return roots
+
+
+@router.post("/library/scan")
+def trigger_library_scan(
+    scope: str = Query("all", pattern="^(all|artist|series_mixed|series_unmixed|compilation)$"),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Scan configured TrueNAS/Docker library folders and import existing albums into Deckarr."""
+    try:
+        return scan_existing_library(db, scope=scope)
+    except Exception as exc:
+        logger.exception("Library disk scan failed (scope=%s): %s", scope, exc)
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Library scan failed: {exc}")
+
+
+@router.get("/loose-tracks/report")
+def get_loose_tracks_report(
+    force: bool = Query(False, description="Force full mutagen re-read instead of incremental cache"),
+    min_similarity: float = Query(90.0, ge=75.0, le=99.5, description="Minimum Chromaprint audio similarity %"),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return scan_loose_tracks_and_duplicates(db, force_rescan=force, min_similarity=min_similarity)
+
+
+@router.delete("/loose-tracks/file")
+def remove_loose_track(payload: DeleteLooseTrackRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    try:
+        return delete_loose_track_file(db, payload.file_path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/loose-tracks/delete-batch")
+def remove_loose_tracks_batch(
+    payload: BatchDeleteLooseTracksRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return delete_loose_tracks_batch(db, payload.file_paths)
+
+
+@router.post("/loose-tracks/clean-preview")
+def preview_clean_loose(
+    payload: BatchDeleteLooseTracksRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return preview_clean_loose_tracks(db, payload.file_paths)
+
+
+@router.post("/loose-tracks/clean-apply")
+def apply_clean_loose(
+    payload: BatchDeleteLooseTracksRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return apply_clean_loose_tracks(db, payload.file_paths)
+
+
+@router.post("/loose-tracks/fingerprint/start")
+def start_loose_fingerprints(force: bool = Query(False)) -> dict[str, Any]:
+    return start_loose_fingerprint_job(force=force)
+
+
+@router.get("/loose-tracks/fingerprint/status")
+def loose_fingerprints_status() -> dict[str, Any]:
+    return get_fingerprint_job_status()
+
+
+@router.post("/loose-tracks/fingerprint/cancel")
+def loose_fingerprints_cancel() -> dict[str, Any]:
+    return cancel_fingerprint_job()
+
+
+@router.post("/loose-tracks/identify")
+async def identify_loose_track(
+    payload: DeleteLooseTrackRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    loose_dir = get_loose_tracks_dir(db).resolve()
+    target = Path(payload.file_path).resolve()
+    if loose_dir not in target.parents or not target.exists() or not target.is_file():
+        raise HTTPException(status_code=400, detail="Audio file not found inside Loose Tracks folder.")
+    return await identify_track_acoustically(db, target)
+
+
+@router.post("/loose-tracks/apply-identity")
+def apply_identified_loose_track(
+    payload: ApplyLooseTrackIdentityRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        return apply_loose_track_identity(db, payload.file_path, payload.artist, payload.title)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/releases/{release_id}/files")
+def get_release_local_files(release_id: int, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    rel = db.query(Release).filter(Release.id == release_id).first()
+    if rel is None:
+        raise HTTPException(status_code=404, detail="Release not found")
+    return list_release_local_files(db, rel)
+
+
+@router.post("/releases/{release_id}/curate")
+def curate_release(
+    release_id: int,
+    payload: CurateTracksRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    rel = db.query(Release).filter(Release.id == release_id).first()
+    if rel is None:
+        raise HTTPException(status_code=404, detail="Release not found")
+    try:
+        return curate_release_to_loose_tracks(
+            db=db,
+            release=rel,
+            file_paths=payload.file_paths,
+            mode=payload.mode,
+            cleanup_after=payload.cleanup_after,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/audio/preview")
+def preview_audio_file(
+    path: str = Query(..., description="Absolute path to audio file inside library/downloads"),
+    db: Session = Depends(get_db),
+):
+    target = Path(path).resolve()
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Audio file not found")
+    if target.suffix.lower() not in AUDIO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported audio format")
+
+    if not any(root in target.parents or target == root for root in _allowed_media_roots(db)):
+        raise HTTPException(status_code=403, detail="Access denied outside configured media folders")
+
+    return FileResponse(str(target))
+
+
+@router.get("/image/local")
+def serve_local_cover(
+    path: str = Query(..., description="Absolute path to local cover art image"),
+    db: Session = Depends(get_db),
+):
+    """Serve cover.jpg / folder.jpg directly from configured library folders."""
+    target = Path(path).resolve()
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Cover image not found")
+    if target.suffix.lower() not in IMAGE_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported image format")
+
+    if not any(root in target.parents or target == root for root in _allowed_media_roots(db)):
+        raise HTTPException(status_code=403, detail="Access denied outside configured media folders")
+
+    return FileResponse(str(target))
+
+
+@router.get("/audio/analyze")
+async def analyze_audio_endpoint(
+    path: str = Query(..., description="Absolute path to audio file"),
+    force: bool = Query(False),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Compute (or return cached) 180-bar waveform peaks + measured BPM for a track."""
+    target = Path(path).resolve()
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Audio file not found")
+    if target.suffix.lower() not in AUDIO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported audio format")
+
+    if not any(root in target.parents or target == root for root in _allowed_media_roots(db)):
+        raise HTTPException(status_code=403, detail="Access denied outside configured media folders")
+
+    return await asyncio.to_thread(analyze_audio_file, db, target, force)
+
+
+@router.get("/audio/cue")
+def get_audio_cue_chapters(
+    path: str = Query(..., description="Absolute path to continuous mix audio file"),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return parsed .cue sheet chapters for an audio file if a matching .cue exists."""
+    target = Path(path).resolve()
+    if not target.exists() or not target.is_file():
+        return {"has_cue": False, "tracks": []}
+    if not any(root in target.parents or target == root for root in _allowed_media_roots(db)):
+        raise HTTPException(status_code=403, detail="Access denied outside configured media folders")
+    cue = find_cue_for_audio_file(target)
+    if not cue:
+        return {"has_cue": False, "tracks": []}
+    return {"has_cue": True, **cue}
+
+
+@router.post("/loose-tracks/analyze/start")
+def start_loose_analysis(
+    payload: BatchDeleteLooseTracksRequest,
+    force: bool = Query(False),
+) -> dict[str, Any]:
+    return start_loose_analysis_job(file_paths=payload.file_paths, force=force)
+
+
+@router.get("/loose-tracks/analyze/status")
+def loose_analysis_status() -> dict[str, Any]:
+    return get_analysis_job_status()
+
+
+@router.post("/loose-tracks/analyze/cancel")
+def loose_analysis_cancel() -> dict[str, Any]:
+    return cancel_analysis_job()
+
+
+@router.post("/loose-tracks/analyze-batch")
+async def analyze_loose_tracks_batch(
+    payload: BatchDeleteLooseTracksRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Analyze BPM, Camelot Key, waveform & Fake-FLAC transcode for a batch of Loose Tracks."""
+    roots = _allowed_media_roots(db)
+    analyzed = 0
+    transcodes = 0
+    results: list[dict[str, Any]] = []
+    for raw in payload.file_paths[:40]:
+        target = Path(raw).resolve()
+        if not target.exists() or not target.is_file():
+            continue
+        if not any(r in target.parents or target == r for r in roots):
+            continue
+        try:
+            res = await asyncio.to_thread(analyze_audio_file, db, target, False)
+            analyzed += 1
+            if res.get("is_transcode") is True:
+                transcodes += 1
+            results.append({
+                "file_path": raw,
+                "bpm": res.get("bpm"),
+                "camelot_key": res.get("camelot_key", ""),
+                "musical_key": res.get("musical_key", ""),
+                "is_transcode": res.get("is_transcode"),
+                "cutoff_khz": res.get("cutoff_khz"),
+            })
+        except Exception:
+            pass
+    return {"ok": True, "analyzed": analyzed, "transcodes": transcodes, "results": results}
+
+
+class AutoMixPickRequest(BaseModel):
+    current_path: Optional[str] = None
+    current_bpm: Optional[float] = None
+    current_camelot: Optional[str] = None
+    last_artist: Optional[str] = None
+    played_paths: list[str] = Field(default_factory=list)
+    count: int = Field(default=1, ge=1, le=20)
+    bpm_min: Optional[float] = None
+    bpm_max: Optional[float] = None
+
+
+_CAMELOT_RE = re.compile(r"^(\d{1,2})([AB])$", re.IGNORECASE)
+
+
+def _parse_camelot(code: Optional[str]) -> Optional[tuple[int, str]]:
+    if not code:
+        return None
+    m = _CAMELOT_RE.match(code.strip())
+    if not m:
+        return None
+    num = int(m.group(1))
+    if not (1 <= num <= 12):
+        return None
+    return num, m.group(2).upper()
+
+
+def _camelot_score(c1: Optional[tuple[int, str]], c2: Optional[tuple[int, str]]) -> tuple[float, str]:
+    if not c1 or not c2:
+        return 0.0, ""
+    n1, l1 = c1
+    n2, l2 = c2
+    diff = min((n2 - n1) % 12, (n1 - n2) % 12)
+    if l1 == l2 and diff == 0:
+        return 54.0, f"{n1}{l1} Same Key"
+    if l1 == l2 and diff == 1:
+        step = "+1" if (n2 - n1) % 12 == 1 else "-1"
+        return 50.0, f"{n1}{l1} → {n2}{l2} ({step} Harmonic)"
+    if l1 != l2 and diff == 0:
+        return 46.0, f"{n1}{l1} → {n2}{l2} (Relative Maj/Min)"
+    if l1 == l2 and (n2 - n1) % 12 == 2:
+        return 30.0, f"{n1}{l1} → {n2}{l2} (+2 Energy Boost)"
+    if l1 != l2 and diff == 1:
+        return 22.0, f"{n1}{l1} → {n2}{l2} (Diagonal)"
+    if diff == 2:
+        return 6.0, ""
+    return -18.0, ""
+
+
+@router.post("/audio/automix/pick")
+def pick_automix_tracks(
+    payload: AutoMixPickRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Smart Auto-DJ track picker across the user's entire Loose Tracks library (no manual selection needed!).
+    Uses Camelot Wheel harmonic compatibility, ±4-6 BPM beatmatch proximity, gentle tempo build-up,
+    and artist diversity to choose seamless next tracks on demand.
+    """
+    played_set = set(payload.played_paths or [])
+    if payload.current_path:
+        played_set.add(payload.current_path)
+
+    # Fast scalar join from SQLite cache (avoids reading 2,500 files from disk or loading peaks_json)
+    rows = (
+        db.query(
+            LooseTrackCache.file_path,
+            LooseTrackCache.artist,
+            LooseTrackCache.title,
+            LooseTrackCache.file_name,
+            LooseTrackCache.format,
+            LooseTrackCache.duration_sec,
+            LooseTrackCache.quality_rank,
+            AudioAnalysisCache.bpm,
+            AudioAnalysisCache.camelot_key,
+            AudioAnalysisCache.musical_key,
+            AudioAnalysisCache.loudness_lufs,
+            AudioAnalysisCache.replaygain_db,
+            AudioAnalysisCache.true_peak_db,
+            AudioAnalysisCache.beat_offset_sec,
+            AudioAnalysisCache.mix_in_sec,
+            AudioAnalysisCache.mix_out_sec,
+            AudioAnalysisCache.is_transcode,
+            AudioAnalysisCache.ai_analyzed,
+            AudioAnalysisCache.cue_source,
+        )
+        .outerjoin(AudioAnalysisCache, LooseTrackCache.file_path == AudioAnalysisCache.file_path)
+        .all()
+    )
+
+    # If LooseTrackCache hasn't been populated yet, trigger a one-time scan so Auto-DJ works immediately
+    if not rows:
+        try:
+            scan_loose_tracks_and_duplicates(db, force_refresh=False)
+            rows = (
+                db.query(
+                    LooseTrackCache.file_path,
+                    LooseTrackCache.artist,
+                    LooseTrackCache.title,
+                    LooseTrackCache.file_name,
+                    LooseTrackCache.format,
+                    LooseTrackCache.duration_sec,
+                    LooseTrackCache.quality_rank,
+                    AudioAnalysisCache.bpm,
+                    AudioAnalysisCache.camelot_key,
+                    AudioAnalysisCache.musical_key,
+                    AudioAnalysisCache.loudness_lufs,
+                    AudioAnalysisCache.replaygain_db,
+                    AudioAnalysisCache.true_peak_db,
+                    AudioAnalysisCache.beat_offset_sec,
+                    AudioAnalysisCache.mix_in_sec,
+                    AudioAnalysisCache.mix_out_sec,
+                    AudioAnalysisCache.is_transcode,
+                    AudioAnalysisCache.ai_analyzed,
+                    AudioAnalysisCache.cue_source,
+                )
+                .outerjoin(AudioAnalysisCache, LooseTrackCache.file_path == AudioAnalysisCache.file_path)
+                .all()
+            )
+        except Exception:
+            rows = []
+
+    candidates: list[dict[str, Any]] = []
+    for r in rows:
+        fp = r[0]
+        if not fp or fp in played_set:
+            continue
+        dur = float(r[5] or 0.0)
+        # Skip >18 min continuous mixes or ultra-short <60s skits/intros
+        if dur > 1080.0 or (0.0 < dur < 60.0):
+            continue
+        bpm_val = float(r[7]) if r[7] is not None else None
+        if payload.bpm_min is not None and bpm_val is not None and bpm_val < payload.bpm_min:
+            continue
+        if payload.bpm_max is not None and bpm_val is not None and bpm_val > payload.bpm_max:
+            continue
+        artist = (r[1] or "").strip()
+        title = (r[2] or "").strip()
+        fname = (r[3] or Path(fp).name).strip()
+        label = f"{artist} — {title}" if (artist and title and artist.lower() != "unknown artist") else Path(fname).stem
+        candidates.append({
+            "file_path": fp,
+            "artist": artist,
+            "title": title,
+            "label": label,
+            "format": r[4] or "",
+            "duration_sec": dur,
+            "quality_rank": int(r[6] or 20),
+            "bpm": bpm_val,
+            "camelot_key": r[8] or "",
+            "musical_key": r[9] or "",
+            "loudness_lufs": r[10],
+            "replaygain_db": r[11],
+            "true_peak_db": r[12],
+            "beat_offset_sec": r[13],
+            "mix_in_sec": r[14],
+            "mix_out_sec": r[15],
+            "is_transcode": r[16],
+            "ai_analyzed": bool(r[17]),
+            "cue_source": r[18] or "heuristic",
+        })
+
+    if not candidates:
+        return {"tracks": [], "pool_size": 0}
+
+    from app.services.transition_graph import lookup_transition_bonuses, normalize_track_key
+
+    cur_bpm = payload.current_bpm
+    cur_cam = _parse_camelot(payload.current_camelot)
+    cur_artist_raw = (payload.last_artist or "").strip()
+    cur_title_raw = ""
+    cur_artist_norm = cur_artist_raw.lower()
+
+    # Look up current track metadata (artist/title for DJ Transition Graph + BPM/Camelot fallback)
+    if payload.current_path:
+        cached_lt = (
+            db.query(LooseTrackCache.artist, LooseTrackCache.title, LooseTrackCache.file_name)
+            .filter(LooseTrackCache.file_path == payload.current_path)
+            .first()
+        )
+        if cached_lt:
+            cur_artist_raw = (cached_lt[0] or cur_artist_raw).strip()
+            cur_title_raw = (cached_lt[1] or "").strip()
+            cur_artist_norm = cur_artist_raw.lower()
+        elif not cur_title_raw:
+            stem = Path(payload.current_path).stem
+            if " - " in stem:
+                a_p, t_p = stem.split(" - ", 1)
+                cur_artist_raw = cur_artist_raw or a_p.strip()
+                cur_title_raw = t_p.strip()
+                cur_artist_norm = cur_artist_raw.lower()
+
+    if payload.current_path and (cur_bpm is None or cur_cam is None):
+        cached_cur = (
+            db.query(AudioAnalysisCache.bpm, AudioAnalysisCache.camelot_key)
+            .filter(AudioAnalysisCache.file_path == payload.current_path)
+            .first()
+        )
+        if cached_cur:
+            if cur_bpm is None and cached_cur[0] is not None:
+                cur_bpm = float(cached_cur[0])
+            if cur_cam is None and cached_cur[1]:
+                cur_cam = _parse_camelot(cached_cur[1])
+
+    picked: list[dict[str, Any]] = []
+    remaining = candidates
+
+    for step_idx in range(payload.count):
+        if not remaining:
+            break
+
+        # Fresh Auto-DJ start (no current track yet): pick a strong analyzed Trance/Electronic seed randomly!
+        if step_idx == 0 and not payload.current_path and cur_bpm is None and cur_cam is None:
+            ai_pool = [
+                c for c in remaining
+                if (c.get("ai_analyzed") or c.get("cue_source") in ("manual", "dj_tag"))
+                and c["bpm"] and 115.0 <= c["bpm"] <= 148.0 and c["camelot_key"]
+            ]
+            analyzed_pool = [
+                c for c in remaining
+                if c["bpm"] and 115.0 <= c["bpm"] <= 148.0 and c["camelot_key"]
+            ]
+            seed_pool = ai_pool if len(ai_pool) >= 2 else (analyzed_pool if len(analyzed_pool) >= 5 else remaining)
+            # Prefer tracks that exist on disk
+            random.shuffle(seed_pool)
+            chosen = None
+            for cand in seed_pool[:40]:
+                if Path(cand["file_path"]).exists():
+                    chosen = cand
+                    break
+            if not chosen:
+                chosen = seed_pool[0]
+            chosen = dict(chosen)
+            chosen["match_reason"] = (
+                f"Auto-DJ Opener • {round(chosen['bpm'])} BPM {chosen['camelot_key']}"
+                if chosen.get("bpm") and chosen.get("camelot_key")
+                else "Auto-DJ Opener"
+            )
+            picked.append(chosen)
+            remaining = [c for c in remaining if c["file_path"] != chosen["file_path"]]
+            cur_bpm = chosen.get("bpm")
+            cur_cam = _parse_camelot(chosen.get("camelot_key"))
+            cur_artist_raw = (chosen.get("artist") or "").strip()
+            cur_title_raw = (chosen.get("title") or "").strip()
+            cur_artist_norm = cur_artist_raw.lower()
+            continue
+
+        # Look up learned DJ Transitions & optional Last.fm similarity leaving the current track
+        dj_bonuses = lookup_transition_bonuses(db, cur_artist_raw, cur_title_raw) if cur_title_raw else {}
+
+        # Score all candidates against current track (DJ Transitions + Camelot Key + BPM Beatmatch + Energy Flow + Variety)
+        scored: list[tuple[float, dict[str, Any], str]] = []
+        for c in remaining:
+            score = 0.0
+            reasons: list[str] = []
+
+            # 0) Learned DJ Transition Graph & Last.fm similarity bonus!
+            if dj_bonuses:
+                ck = normalize_track_key(c.get("artist") or "", c.get("title") or "")
+                t_hit = dj_bonuses.get(ck)
+                if not t_hit and "|" in ck:
+                    t_hit = dj_bonuses.get("|" + ck.split("|", 1)[1])
+                if t_hit:
+                    score += t_hit[0]
+                    reasons.append(t_hit[1])
+
+            # 1) Harmonic Camelot match
+            c_cam = _parse_camelot(c.get("camelot_key"))
+            if cur_cam and c_cam:
+                cs, cr = _camelot_score(cur_cam, c_cam)
+                score += cs
+                if cr:
+                    reasons.append(cr)
+            elif c_cam:
+                score += 4.0
+
+            # 2) BPM beatmatch proximity (tight ±4 BPM sounds like a real club DJ!)
+            c_bpm = c.get("bpm")
+            if cur_bpm and c_bpm:
+                diff = c_bpm - cur_bpm
+                adiff = abs(diff)
+                if adiff <= 1.2:
+                    score += 56.0
+                    reasons.append(f"{round(c_bpm)} BPM (Tight Lock)")
+                elif adiff <= 2.8:
+                    score += 46.0
+                    reasons.append(f"{round(cur_bpm)}→{round(c_bpm)} BPM")
+                elif adiff <= 4.5:
+                    score += 32.0
+                    reasons.append(f"{round(cur_bpm)}→{round(c_bpm)} BPM")
+                elif adiff <= 7.0:
+                    score += 14.0
+                    reasons.append(f"{round(cur_bpm)}→{round(c_bpm)} BPM")
+                else:
+                    score -= min(80.0, adiff * 4.5)
+                # Subtle natural Trance energy progression (+0.5 to +2.5 BPM build-up)
+                if 0.0 <= diff <= 2.5 and cur_bpm < 140.0:
+                    score += 6.0
+                elif -2.0 <= diff <= 0.0 and cur_bpm >= 140.0:
+                    score += 5.0
+            elif c_bpm:
+                score += 6.0
+
+            # 3) Avoid same artist twice in a row
+            cand_artist_norm = (c.get("artist") or "").strip().lower()
+            if cur_artist_norm and cand_artist_norm and (
+                cand_artist_norm == cur_artist_norm
+                or cur_artist_norm in cand_artist_norm
+                or cand_artist_norm in cur_artist_norm
+            ):
+                score -= 55.0
+
+            # 4) Strongly prefer tracks with AI Structure/Downbeats or Manual/Rekordbox DJ Cues!
+            if c.get("ai_analyzed") or c.get("cue_source") in ("manual", "dj_tag", "ai_allin1"):
+                score += 28.0
+                reasons.append("AI/DJ Cues")
+            elif c.get("mix_out_sec") is not None and c.get("beat_offset_sec") is not None:
+                score += 10.0
+            if c.get("quality_rank", 20) >= 80 and c.get("is_transcode") is not True:
+                score += 4.0
+
+            # Small organic jitter so Auto-DJ stays fresh every session
+            score += random.uniform(0.0, 5.5)
+            scored.append((score, c, " • ".join(reasons) if reasons else "Auto-DJ Match"))
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        # Pick weighted random among top 10 valid existing tracks
+        top_valid = []
+        for sc, cand, rsn in scored[:30]:
+            if Path(cand["file_path"]).exists():
+                top_valid.append((sc, cand, rsn))
+                if len(top_valid) >= 8:
+                    break
+        if not top_valid:
+            break
+
+        # Softmax-like positive weights favoring the very best harmonic+BPM matches
+        min_sc = top_valid[-1][0]
+        weights = [max(1.0, (sc - min_sc + 4.0) ** 1.5) for sc, _, _ in top_valid]
+        idx = random.choices(range(len(top_valid)), weights=weights, k=1)[0]
+        _, chosen, chosen_reason = top_valid[idx]
+        chosen = dict(chosen)
+        chosen["match_reason"] = chosen_reason
+        picked.append(chosen)
+
+        remaining = [c for c in remaining if c["file_path"] != chosen["file_path"]]
+        cur_bpm = chosen.get("bpm") or cur_bpm
+        cur_cam = _parse_camelot(chosen.get("camelot_key")) or cur_cam
+        cur_artist_raw = (chosen.get("artist") or "").strip()
+        cur_title_raw = (chosen.get("title") or "").strip()
+        cur_artist_norm = cur_artist_raw.lower()
+
+    return {"tracks": picked, "pool_size": len(candidates)}
+
+
+# --- AI Music Structure (allin1_infer) & Manual / Rekordbox DJ Cuepoints ---
+
+
+class ManualCueRequest(BaseModel):
+    file_path: str
+    mix_in_sec: Optional[float] = None
+    mix_out_sec: Optional[float] = None
+    snap_to_downbeat: bool = True
+    reset_to_auto: bool = False
+
+
+class AiStructureStartRequest(BaseModel):
+    file_paths: list[str] = Field(default_factory=list)
+    force: bool = False
+    limit: Optional[int] = None
+    model: str = "fast-librosa"
+
+
+class RekordboxXmlImportRequest(BaseModel):
+    xml_content: str
+
+
+@router.post("/audio/ai-structure/analyze")
+async def analyze_single_track_ai_structure(
+    path: str = Query(..., description="Absolute path to audio file"),
+    force: bool = Query(False),
+    model: str = Query("fast-librosa"),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Run Music Structure + Downbeats analysis (fast-librosa or all-in-one-infer) on a single track."""
+    from app.services.ai_structure import analyze_track_with_ai
+
+    target = Path(path).resolve()
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Audio file not found")
+    if target.suffix.lower() not in AUDIO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported audio format")
+    if not any(root in target.parents or target == root for root in _allowed_media_roots(db)):
+        raise HTTPException(status_code=403, detail="Access denied outside configured media folders")
+
+    try:
+        return await asyncio.to_thread(analyze_track_with_ai, db, target, force, model)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post("/audio/ai-structure/start")
+def start_ai_structure_scan(payload: AiStructureStartRequest) -> dict[str, Any]:
+    """Start a background AI Music Structure & Downbeat scan across selected or unanalyzed Loose Tracks."""
+    from app.services.ai_structure import start_ai_structure_job
+
+    return start_ai_structure_job(
+        file_paths=payload.file_paths or None,
+        force=payload.force,
+        limit=payload.limit,
+        model_name=payload.model or "harmonix-fold0",
+    )
+
+
+@router.get("/audio/ai-structure/status")
+def ai_structure_scan_status() -> dict[str, Any]:
+    from app.services.ai_structure import get_ai_structure_job_status
+
+    return get_ai_structure_job_status()
+
+
+@router.post("/audio/ai-structure/cancel")
+def cancel_ai_structure_scan() -> dict[str, Any]:
+    from app.services.ai_structure import cancel_ai_structure_job
+
+    return cancel_ai_structure_job()
+
+
+@router.post("/audio/cues")
+def save_track_manual_cues(
+    payload: ManualCueRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Save user-adjusted IN / OUT cue points (snapped to nearest AI downbeat) or reset to auto."""
+    from app.services.dj_cues import save_manual_cues
+
+    target = Path(payload.file_path).resolve()
+    if not any(root in target.parents or target == root for root in _allowed_media_roots(db)):
+        raise HTTPException(status_code=403, detail="Access denied outside configured media folders")
+    try:
+        return save_manual_cues(
+            db=db,
+            file_path=target,
+            mix_in_sec=payload.mix_in_sec,
+            mix_out_sec=payload.mix_out_sec,
+            snap_to_downbeat=payload.snap_to_downbeat,
+            reset_to_auto=payload.reset_to_auto,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/audio/cues/import-rekordbox")
+def import_rekordbox_cues_endpoint(
+    payload: RekordboxXmlImportRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Import Hot Cues, Memory Cues & Beatgrids from a Pioneer Rekordbox XML collection export."""
+    from app.services.dj_cues import import_rekordbox_xml_cues
+
+    try:
+        return import_rekordbox_xml_cues(db, payload.xml_content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- DJ Transition Graph (Learn from Mix-Series, .cue sheets, Pasted Tracklists & Last.fm) ---
+
+
+class PasteTracklistRequest(BaseModel):
+    set_name: str = Field(default="Custom DJ Set", max_length=120)
+    tracklist_text: str = Field(..., min_length=5)
+
+
+@router.get("/audio/transitions/stats")
+def get_dj_transition_stats(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Return DJ Transition Graph statistics and top learned track-to-track pairs."""
+    from app.services.transition_graph import get_transition_graph_stats
+
+    return get_transition_graph_stats(db)
+
+
+@router.post("/audio/transitions/rebuild")
+def rebuild_dj_transition_graph(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Index all Mix-Series, Compilations, and .cue sheets into the local DJ Transition Graph."""
+    from app.services.transition_graph import rebuild_library_transition_graph
+
+    return rebuild_library_transition_graph(db)
+
+
+@router.post("/audio/transitions/paste")
+def paste_dj_tracklist(payload: PasteTracklistRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Learn weighted DJ track transitions from a copy-pasted DJ tracklist (1001Tracklists, YouTube, SoundCloud)."""
+    from app.services.transition_graph import ingest_pasted_tracklist
+
+    try:
+        return ingest_pasted_tracklist(db, payload.set_name, payload.tracklist_text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/audio/transitions/pasted")
+def clear_pasted_dj_transitions(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Clear only manually pasted DJ sets (preserves transitions learned from your local Mix-Series)."""
+    from app.models import DjTransitionEdge
+
+    deleted = (
+        db.query(DjTransitionEdge)
+        .filter(DjTransitionEdge.source_kind == "pasted")
+        .delete(synchronize_session=False)
+    )
+    db.commit()
+    return {"ok": True, "deleted_edges": deleted}

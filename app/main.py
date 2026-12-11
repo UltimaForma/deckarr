@@ -1,0 +1,66 @@
+"""FastAPI application entrypoint for Compilarr v1.1."""
+
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from app import __version__
+from app.config import config
+from app.database import init_db
+from app.routers import activity, filesystem, loose_tracks, releases, series, settings
+from app.services.log_buffer import setup_deckarr_logging
+from app.services.scheduler import start_scheduler, stop_scheduler
+
+logging.basicConfig(
+    level=getattr(logging, config.log_level.upper(), logging.INFO),
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+setup_deckarr_logging()
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    start_scheduler()
+    try:
+        yield
+    finally:
+        stop_scheduler()
+
+
+app = FastAPI(
+    title="Deckarr",
+    description="Series, Compilation & Electronic Artist *arr manager with Mixed/Unmixed tracking and Loose Tracks curation",
+    version=__version__,
+    lifespan=lifespan,
+)
+
+app.include_router(series.router)
+app.include_router(releases.router)
+app.include_router(loose_tracks.router)
+app.include_router(activity.router)
+app.include_router(settings.router)
+app.include_router(filesystem.router)
+
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/", include_in_schema=False)
+def serve_index():
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/favicon.svg", include_in_schema=False)
+def serve_favicon():
+    return FileResponse(STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
+
+
+@app.get("/health", tags=["system"])
+def health_check():
+    return {"status": "ok", "app": "deckarr", "version": __version__}

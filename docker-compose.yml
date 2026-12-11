@@ -1,0 +1,27 @@
+services:
+  compilarr:
+    build: .
+    container_name: compilarr
+    restart: unless-stopped
+    ports:
+      # Port 8687 (right next to Lidarr's default 8686)
+      - "8687:8687"
+    environment:
+      - TZ=Europe/Amsterdam
+      - COMPILARR_CONFIG_DIR=/config
+      - COMPILARR_MUSIC_DIR=/music
+      - COMPILARR_DOWNLOADS_DIR=/downloads
+      # Optional: Discogs Personal Access Token (can also be set in Web UI Settings)
+      - COMPILARR_DISCOGS_TOKEN=${COMPILARR_DISCOGS_TOKEN:-}
+    volumes:
+      - ./data/config:/config
+      - ./data/music:/music
+      - ./data/downloads:/downloads
+    # Tip: uncomment below if your Prowlarr / SABnzbd / qBittorrent / slskd
+    # run on an existing Docker network (e.g. "arr-net" or "media"):
+    # networks:
+    #   - media
+
+# networks:
+#   media:
+#     external: true
