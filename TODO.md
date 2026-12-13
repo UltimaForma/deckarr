@@ -13,6 +13,12 @@
 - [ ] **Rekordbox XML & M3U8 Exporteren:** Alle berekende BPM, Camelot Keys, AI-downbeats en IN/OUT cuepoints exporteren naar `rekordbox.xml` / `.m3u8`.
 - [ ] **Media Session API:** Ondersteuning voor toetsenbord-mediatoetsen, Bluetooth-koptelefoon en Windows/telefoon lockscreen (met tracktitel & cover).
 
+## Afgerond in v2.8.0
+- [x] **Betrouwbare Auto-Import & automatische SABnzbd / qBittorrent opruiming (`scheduler.py`, `sabnzbd.py`, `qbittorrent.py`, `importer.py`):**
+  - Slimme Docker/TrueNAS pad-herkenning: zoekt voltooide downloads niet alleen op het exacte client-pad, maar ook automatisch in Deckarr's ingestelde `Downloads Folder` (+ categorie-submappen & genormaliseerde mapnamen).
+  - Verwijdert voltooide downloads automatisch uit **SABnzbd** (`history&name=delete&del_files=1`) en **qBittorrent** (`/api/v2/torrents/delete?deleteFiles=true`) zodra de import met ≥1 audiobestand gelukt is (instelbaar via **Settings → Remove Completed Downloads**, standaard **Enabled**).
+  - Pollt nu elke 30 seconden (was 60s), meldt duidelijke pad-fouten in Activity & Logs, en werkt direct `track_count`, cover-art en Plex Auto-Sync bij.
+
 ## Afgerond in v2.7.0
 - [x] **🎯 Match Official Series picker (`series.py`, `app.js`):** Kies bij elke bestaande serie uit een lijst van officiële MusicBrainz-series (bijv. *Anjunadeep* los van *Anjunadeep Explorations*, *The Yearbook*, *in Ibiza*; of *Anjunabeats Volume* los van *20 Years* / *Sampler*), inclusief **`👁 Preview`** van de exacte volumes en automatisch opschonen van niet-passende `WANTED`-items.
 - [x] **Authoritative MusicBrainz Series modus (`aggregator.py`):** Zodra een officiële MusicBrainz-serie gekoppeld is, voegt Discogs nooit meer losse spin-offs of label-samplers toe (verrijkt alleen de echte volumes met covers/catalogusnummers).

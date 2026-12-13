@@ -64,3 +64,7 @@ class BaseDownloadClient(ABC):
     @abstractmethod
     async def get_downloads(self) -> list[ClientDownloadStatus]:
         """Return active and recently completed downloads managed by this client."""
+
+    async def remove_download(self, external_id: str, delete_files: bool = True) -> bool:
+        """Remove a completed download from the client (optionally deleting its download-folder files)."""
+        return False

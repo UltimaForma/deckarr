@@ -368,6 +368,17 @@ def import_release_folder(
     release.status = "imported"
     release.local_path = str(dest_dir)
     release.quality_obtained = quality
+    release.track_count = imported_count
+    if not release.cover_url:
+        try:
+            from app.services.library_scanner import _find_local_cover_url
+            local_cov = _find_local_cover_url(dest_dir)
+            if local_cov:
+                release.cover_url = local_cov
+                if not series.cover_url:
+                    series.cover_url = local_cov
+        except Exception:
+            pass
     db.add(
         HistoryEvent(
             event_type="imported",

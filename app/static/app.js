@@ -6351,6 +6351,13 @@ async function renderMediaSettingsTab() {
             <option value="false" ${s.write_tags === "false" ? "selected" : ""}>Disabled</option>
           </select>
         </div>
+        <div class="form-field">
+          <label>Remove Completed Downloads (SABnzbd / qBittorrent)</label>
+          <select id="set-remove-completed">
+            <option value="true" ${s.remove_completed_downloads !== "false" ? "selected" : ""}>Enabled (auto-remove after verified import)</option>
+            <option value="false" ${s.remove_completed_downloads === "false" ? "selected" : ""}>Disabled (keep in client history / seeding)</option>
+          </select>
+        </div>
       </div>
       <div class="form-actions">
         <button class="btn btn-primary" onclick="saveMediaSettings()">Save Settings</button>
@@ -6451,6 +6458,7 @@ async function saveMediaSettings() {
         append_edition_to_album_tag: document.getElementById("set-append-ed").value,
         import_mode: document.getElementById("set-mode").value,
         write_tags: document.getElementById("set-tags").value,
+        remove_completed_downloads: document.getElementById("set-remove-completed")?.value || "true",
       }),
     });
     toast("Settings saved!", "success");

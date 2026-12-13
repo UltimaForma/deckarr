@@ -90,6 +90,11 @@ class QBittorrentClient(BaseDownloadClient):
             )
             resp.raise_for_status()
             items = resp.json() or []
+            if not items:
+                # Fallback without category filter in case torrent category was renamed or blank
+                resp_all = await client.get(f"{self.base_url}/api/v2/torrents/info")
+                if resp_all.status_code == 200:
+                    items = resp_all.json() or []
             results: list[ClientDownloadStatus] = []
             for t in items:
                 state = (t.get("state") or "").lower()
@@ -114,5 +119,23 @@ class QBittorrentClient(BaseDownloadClient):
                     )
                 )
             return results
+        finally:
+            await client.aclose()
+
+    async def remove_download(self, external_id: str, delete_files: bool = True) -> bool:
+        """Remove a completed torrent from qBittorrent (and optionally delete downloaded data)."""
+        if not external_id:
+            return False
+        client = await self._authed_client()
+        try:
+            resp = await client.post(
+                f"{self.base_url}/api/v2/torrents/delete",
+                data={
+                    "hashes": external_id.lower(),
+                    "deleteFiles": "true" if delete_files else "false",
+                },
+            )
+            resp.raise_for_status()
+            return True
         finally:
             await client.aclose()

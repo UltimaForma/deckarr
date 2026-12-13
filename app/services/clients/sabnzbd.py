@@ -50,8 +50,8 @@ class SABnzbdClient(BaseDownloadClient):
     async def get_downloads(self) -> list[ClientDownloadStatus]:
         results: list[ClientDownloadStatus] = []
 
-        # Active queue
-        q_data = await self._api("queue", {"cat": self.category})
+        # Active queue (fetch across all categories so nzo_id matching never misses category casing)
+        q_data = await self._api("queue")
         for slot in (q_data.get("queue") or {}).get("slots") or []:
             pct = float(slot.get("percentage", 0) or 0)
             raw_status = (slot.get("status") or "").lower()
@@ -67,7 +67,7 @@ class SABnzbdClient(BaseDownloadClient):
             )
 
         # Recent history (completed / failed)
-        h_data = await self._api("history", {"cat": self.category, "limit": 50})
+        h_data = await self._api("history", {"limit": 80})
         for slot in (h_data.get("history") or {}).get("slots") or []:
             raw_status = (slot.get("status") or "").lower()
             if raw_status == "completed":
@@ -92,3 +92,17 @@ class SABnzbdClient(BaseDownloadClient):
                 )
             )
         return results
+
+    async def remove_download(self, external_id: str, delete_files: bool = True) -> bool:
+        """Delete a completed download entry from SABnzbd history (and optionally leftover download files)."""
+        if not external_id:
+            return False
+        data = await self._api(
+            "history",
+            {
+                "name": "delete",
+                "value": external_id,
+                "del_files": 1 if delete_files else 0,
+            },
+        )
+        return bool(data.get("status", True))
