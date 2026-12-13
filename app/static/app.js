@@ -2104,11 +2104,19 @@ async function renderSeriesDetail(seriesId) {
   const kind = series.entry_kind || "series";
   const doneCount = series.imported_releases + (series.curated_releases || 0);
 
+  const hasOfficialMatch = Boolean(
+    kind === "artist" ? series.musicbrainz_artist_id : series.musicbrainz_series_id
+  );
+  const matchStatusText = hasOfficialMatch
+    ? "Official MB Match"
+    : "Unmatched (click Match Series)";
+
   setHeader(
     series.title,
-    `${KIND_LABELS[kind] || kind} • ${doneCount} of ${series.total_releases} completed • Tagging: ${series.plex_album_artist_mode}`,
+    `${KIND_LABELS[kind] || kind} • ${doneCount} of ${series.total_releases} completed • ${matchStatusText} • Tagging: ${series.plex_album_artist_mode}`,
     `
       <button class="btn" onclick="navigate('series')">&larr; Back</button>
+      <button class="btn ${hasOfficialMatch ? "" : "btn-primary"}" onclick="openMatchSeriesModal(${series.id}, ${jsStr(series.title)}, ${jsStr(kind)}, ${jsStr(series.musicbrainz_series_id || series.musicbrainz_artist_id || "")})" title="Pick the exact official MusicBrainz Series (separates e.g. Anjunadeep from Explorations / Yearbook / Ibiza) and clean non-matching WANTED items">&#127919; Match Series</button>
       <button class="btn" onclick="refreshSeries(${series.id})">&#8635; Refresh Metadata</button>
       <button class="btn" onclick="startBulkTracklistFetch('series', ${series.id}, false)" title="Fetch official tracklists for albums missing one">&#128203; Fetch Tracklists</button>
       <button class="btn" onclick="startBulkTracklistFetch('series', ${series.id}, true)" title="Re-match all albums in this series with strict volume matching">&#8635; Re-match Tracklists</button>
@@ -2723,6 +2731,173 @@ async function saveDiscMixers(releaseId, seriesId, realDiscs = 1) {
 }
 
 let _curateFiles = [];
+
+let _matchSeriesResults = [];
+
+async function openMatchSeriesModal(seriesId, currentTitle, entryKind, currentMbId = "") {
+  _matchSeriesResults = [];
+  openModal(
+    `&#127919; Match Official Series — ${currentTitle}`,
+    "Pick the exact curated MusicBrainz Series (or Discogs query) so spin-offs like Explorations, Yearbook, or label samplers never mix into this series.",
+    `
+      <div class="input-with-btn" style="margin-bottom:10px;">
+        <input type="text" id="match-series-query" value="${esc(currentTitle)}" placeholder="Search series name (e.g. Anjunadeep, Anjunabeats Volume)..." autocomplete="off" />
+        <button class="btn btn-primary" onclick="runMatchSeriesSearch(${seriesId}, ${jsStr(entryKind)}, ${jsStr(currentMbId)})">&#128269; Search</button>
+      </div>
+      <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:12px;font-size:0.82rem;">
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="match-prune-wanted" checked style="width:auto;" />
+          <span>Remove non-matching <strong>WANTED</strong> items (keeps all imported albums safe)</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="match-rename-series" style="width:auto;" />
+          <span>Also update series display title to official name</span>
+        </label>
+      </div>
+      <div id="match-series-results">
+        <div class="loading-state">Searching MusicBrainz &amp; Discogs...</div>
+      </div>
+    `,
+    `<button class="btn" onclick="closeModal()">Close</button>`
+  );
+  const inp = document.getElementById("match-series-query");
+  if (inp) {
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") runMatchSeriesSearch(seriesId, entryKind, currentMbId);
+    });
+  }
+  await runMatchSeriesSearch(seriesId, entryKind, currentMbId);
+}
+
+async function runMatchSeriesSearch(seriesId, entryKind, currentMbId = "") {
+  const box = document.getElementById("match-series-results");
+  const q = (document.getElementById("match-series-query")?.value || "").trim();
+  if (!box) return;
+  if (q.length < 2) {
+    box.innerHTML = `<div class="muted" style="padding:12px;">Enter at least 2 characters to search.</div>`;
+    return;
+  }
+  box.innerHTML = `<div class="loading-state">Searching official series options for "${esc(q)}"...</div>`;
+  try {
+    const items = await api(
+      `/api/series/lookup?q=${encodeURIComponent(q)}&sources=both&entry_kind=${encodeURIComponent(entryKind || "series")}`
+    );
+    // Put official curated MusicBrainz Series first!
+    items.sort((a, b) => {
+      const aMb = a.musicbrainz_series_id || a.musicbrainz_artist_id ? 1 : 0;
+      const bMb = b.musicbrainz_series_id || b.musicbrainz_artist_id ? 1 : 0;
+      return bMb - aMb;
+    });
+    _matchSeriesResults = items;
+    if (!items.length) {
+      box.innerHTML = `<div class="empty-state">No matching series found for "${esc(q)}". Try a broader or shorter title (e.g. "Anjunabeats Volume").</div>`;
+      return;
+    }
+
+    box.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:8px;max-height:420px;overflow-y:auto;">
+        ${items
+          .map((item, idx) => {
+            const isMbOfficial = Boolean(item.musicbrainz_series_id || item.musicbrainz_artist_id);
+            const isCurrent = Boolean(
+              currentMbId && (item.musicbrainz_series_id === currentMbId || item.musicbrainz_artist_id === currentMbId)
+            );
+            const srcBadge = isMbOfficial
+              ? `<span class="badge badge-imported">&#9733; Official MusicBrainz Series</span>`
+              : `<span class="badge badge-unmonitored">Discogs Keyword (${item.estimated_releases || "?"})</span>`;
+            const samples = (item.sample_titles || []).length
+              ? `<div class="muted" style="font-size:0.74rem;margin-top:3px;">Samples: ${esc(item.sample_titles.join(" • "))}</div>`
+              : "";
+            return `
+              <div class="panel" style="margin:0;padding:10px 12px;${isCurrent ? "border-color:var(--accent);" : ""}">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <div style="min-width:0;flex:1;">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <strong style="font-size:0.92rem;">${esc(item.title)}</strong>
+                      ${srcBadge}
+                      ${isCurrent ? `<span class="badge badge-downloading">Currently Linked</span>` : ""}
+                    </div>
+                    ${item.description ? `<div class="muted" style="font-size:0.77rem;margin-top:2px;">${esc(item.description)}</div>` : ""}
+                    ${samples}
+                  </div>
+                  <div style="display:flex;gap:6px;flex-shrink:0;">
+                    ${
+                      entryKind !== "artist"
+                        ? `<button class="btn btn-sm" id="match-prev-btn-${idx}" onclick="previewMatchCandidate(${idx})">&#128065; Preview</button>`
+                        : ""
+                    }
+                    <button class="btn btn-sm btn-primary" onclick="applyOfficialSeriesMatch(${seriesId}, ${idx})">&#10003; Select</button>
+                  </div>
+                </div>
+                <div id="match-prev-box-${idx}" class="hidden" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);font-size:0.77rem;"></div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+  } catch (err) {
+    box.innerHTML = `<div class="empty-state">Search error: ${esc(err.message)}</div>`;
+  }
+}
+
+async function previewMatchCandidate(idx) {
+  const item = _matchSeriesResults[idx];
+  const prevBox = document.getElementById(`match-prev-box-${idx}`);
+  const btn = document.getElementById(`match-prev-btn-${idx}`);
+  if (!item || !prevBox) return;
+  prevBox.classList.remove("hidden");
+  prevBox.innerHTML = `<span class="muted">Fetching official volume list...</span>`;
+  if (btn) btn.disabled = true;
+  try {
+    const params = new URLSearchParams({
+      q: item.discogs_query || item.title,
+      title: item.title,
+    });
+    if (item.musicbrainz_series_id) params.set("musicbrainz_series_id", item.musicbrainz_series_id);
+    const data = await api(`/api/series/preview-editions?${params.toString()}`);
+    const listStr = (data.sample_titles || []).map((t) => `<span class="chip" style="margin:2px;">${esc(t)}</span>`).join(" ");
+    prevBox.innerHTML = `
+      <div><strong>${data.total_found} volume(s) found</strong>${data.has_unmixed ? ` (${data.unmixed_count} with Unmixed)` : ""}</div>
+      <div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:3px;">${listStr || `<span class="muted">No volumes returned</span>`}</div>
+    `;
+  } catch (err) {
+    prevBox.innerHTML = `<span class="path-status err">${esc(err.message)}</span>`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function applyOfficialSeriesMatch(seriesId, idx) {
+  const item = _matchSeriesResults[idx];
+  if (!item) return;
+  const pruneWanted = Boolean(document.getElementById("match-prune-wanted")?.checked);
+  const renameSeries = Boolean(document.getElementById("match-rename-series")?.checked);
+  toast(`Matching to "${item.title}" & refreshing official volumes...`);
+  closeModal();
+  try {
+    const res = await api(`/api/series/${seriesId}/match-official`, {
+      method: "POST",
+      body: JSON.stringify({
+        musicbrainz_series_id: item.musicbrainz_series_id || null,
+        musicbrainz_artist_id: item.musicbrainz_artist_id || null,
+        discogs_artist_id: item.discogs_artist_id || null,
+        discogs_query: item.discogs_query || item.title,
+        official_title: item.title,
+        prune_non_matching_wanted: pruneWanted,
+        rename_series: renameSeries,
+      }),
+    });
+    toast(
+      `Matched "${res.title}"! Pruned ${res.removed_wanted} old wanted item(s), synced ${res.added} added / ${res.updated} enriched.`,
+      "success"
+    );
+    renderSeriesDetail(seriesId);
+    loadDashboardStats();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
 
 async function openLinkReleaseFolderModal(releaseId, releaseTitle, seriesId) {
   openModal(

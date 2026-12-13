@@ -9,7 +9,7 @@ from typing import Any, Optional
 import httpx
 
 from app.config import config
-from app.utils import extract_year, normalize_text, parse_volume_number
+from app.utils import extract_year, normalize_text, parse_volume_number, title_belongs_to_series
 
 logger = logging.getLogger(__name__)
 
@@ -308,6 +308,12 @@ class DiscogsClient:
                     matched_ref = True
                     break
             if not matched_ref:
+                return
+
+            # Strict spin-off & label-sampler filter (blocks e.g. 'Anjunadeep Explorations 22',
+            # 'Anjunadeep The Yearbook', 'United Colours Of Anjunabeats', 'Anjunabeats Sampler')
+            check_ref = series_title or active_q
+            if check_ref and not title_belongs_to_series(album_part or raw_title, check_ref):
                 return
 
             # Detect whether this specific Discogs record represents an Unmixed vs Mixed edition

@@ -136,7 +136,13 @@ class MetadataAggregator:
                 except Exception as exc:
                     logger.warning("Discogs refresh failed for '%s': %s", series.title, exc)
 
-        merged_items = _merge_release_lists(mb_releases, discogs_releases)
+        if series.musicbrainz_series_id and mb_releases:
+            # Authoritative Official MusicBrainz Series mode:
+            # NEVER pollute a curated official series with unrelated Discogs keyword hits!
+            # Use Discogs ONLY to enrich the official MusicBrainz volumes (covers, labels, cat#, unmixed flags).
+            merged_items = _enrich_authoritative_mb_with_discogs(mb_releases, discogs_releases, series_title=series.title)
+        else:
+            merged_items = _merge_release_lists(mb_releases, discogs_releases)
 
         existing_releases = db.query(Release).filter(Release.series_id == series.id).all()
         has_local_unmixed = any(
@@ -401,6 +407,58 @@ def _merge_release_lists(
 
     merged.sort(key=lambda r: (r.get("volume_sort_order", 999999.0), r.get("year") or 9999, r.get("title", "")))
     return merged
+
+
+def _enrich_authoritative_mb_with_discogs(
+    mb_list: list[dict[str, Any]],
+    discogs_list: list[dict[str, Any]],
+    series_title: str = "",
+) -> list[dict[str, Any]]:
+    """
+    When a Series is linked to an official curated MusicBrainz Series, treat MusicBrainz as
+    the authoritative list of volumes and use Discogs ONLY to enrich matching volumes
+    (covers, labels, cat#, Discogs IDs, unmixed flags) — NEVER appending unrelated Discogs spin-offs!
+    """
+    enriched = [dict(item) for item in mb_list]
+    for dg in discogs_list:
+        dg_vol = dg.get("volume_number", "")
+        dg_title = dg.get("title", "")
+        dg_mixer = dg.get("mixer", "")
+        matched = None
+        for existing in enriched:
+            if _titles_refer_to_same_release(
+                title_a=existing.get("title", ""),
+                mixer_a=existing.get("mixer", ""),
+                vol_a=existing.get("volume_number", ""),
+                title_b=dg_title,
+                mixer_b=dg_mixer,
+                vol_b=dg_vol,
+                series_title=series_title,
+            ):
+                matched = existing
+                break
+        if matched:
+            if not matched.get("discogs_master_id"):
+                matched["discogs_master_id"] = dg.get("discogs_master_id")
+            if not matched.get("discogs_release_id"):
+                matched["discogs_release_id"] = dg.get("discogs_release_id")
+            if not matched.get("label") and dg.get("label"):
+                matched["label"] = dg["label"]
+            if not matched.get("catalog_number") and dg.get("catalog_number"):
+                matched["catalog_number"] = dg["catalog_number"]
+            if (not matched.get("mixer") or matched["mixer"] == "Various Artists") and dg.get("mixer") != "Various Artists":
+                matched["mixer"] = dg["mixer"]
+            if not matched.get("year") and dg.get("year"):
+                matched["year"] = dg["year"]
+            if dg.get("cover_url") and not matched.get("cover_url"):
+                matched["cover_url"] = dg["cover_url"]
+            if dg.get("has_unmixed_edition"):
+                matched["has_unmixed_edition"] = True
+            if dg.get("has_mixed_edition"):
+                matched["has_mixed_edition"] = True
+
+    enriched.sort(key=lambda r: (r.get("volume_sort_order", 999999.0), r.get("year") or 9999, r.get("title", "")))
+    return enriched
 
 
 def _expand_series_query_from_local(

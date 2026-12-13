@@ -1,7 +1,22 @@
 # Deckarr — Roadmap & Changelog Notes
 
 ## Openstaande aanpassingen (To-Do)
-*(Momenteel leeg — alle wensen zijn verwerkt!)*
+
+### 🎧 Live DJ & Mix-beleving
+- [ ] **Dual-Deck Stacked Waveforms tijdens overgang:** Zodra een DJ-overgang start, Deck B direct onder Deck A tonen op de TrackSense-wavebar (djay Pro 6-stijl) zodat beide secties en de Bass-Swap / Echo Out live zichtbaar zijn.
+- [ ] **"Up Next" Queue & Live DJ-suggesties:** Uitklapbaar paneel naast de player met de komende Auto-DJ tracks (herschikken/overslaan) + Top 5 best passende volgende tracks (Camelot Key + BPM + DJ Transition Brain).
+- [ ] **Energy-score (1–10) & DJ Set Arc:** Automatische Energy-level per track (zoals Mixed In Key) + instelbaar set-verloop bij Auto-DJ (*Warm-Up*, *Peak-Time*, *Golfbeweging*, *Afterhours*).
+- [ ] **Live Mix Opnemen (`🔴 Rec Mix` + `.cue` tracklist):** Auto-DJ sessie opnemen als doorlopende mix met automatische `.cue` timestamps voor in de auto of Plexamp.
+
+### 🎵 Bibliotheek, Export & Bediening
+- [ ] **"Start DJ Radio vanaf deze track" & Smart Crates:** Met 1 klik een harmonische DJ-set starten vanaf elk nummer + opgeslagen slimme filter-crates (BPM/Key/Jaar/FLAC/AI).
+- [ ] **Rekordbox XML & M3U8 Exporteren:** Alle berekende BPM, Camelot Keys, AI-downbeats en IN/OUT cuepoints exporteren naar `rekordbox.xml` / `.m3u8`.
+- [ ] **Media Session API:** Ondersteuning voor toetsenbord-mediatoetsen, Bluetooth-koptelefoon en Windows/telefoon lockscreen (met tracktitel & cover).
+
+## Afgerond in v2.7.0
+- [x] **🎯 Match Official Series picker (`series.py`, `app.js`):** Kies bij elke bestaande serie uit een lijst van officiële MusicBrainz-series (bijv. *Anjunadeep* los van *Anjunadeep Explorations*, *The Yearbook*, *in Ibiza*; of *Anjunabeats Volume* los van *20 Years* / *Sampler*), inclusief **`👁 Preview`** van de exacte volumes en automatisch opschonen van niet-passende `WANTED`-items.
+- [x] **Authoritative MusicBrainz Series modus (`aggregator.py`):** Zodra een officiële MusicBrainz-serie gekoppeld is, voegt Discogs nooit meer losse spin-offs of label-samplers toe (verrijkt alleen de echte volumes met covers/catalogusnummers).
+- [x] **Strikte spin-off & label-sampler filter (`title_belongs_to_series` in `utils.py`, `discogs.py`, `musicbrainz.py`, `releases.py`):** Blokkeert en ruimt ook bij **🧹 Sync & Clean Wanted** automatisch spin-offs en promo-samplers op zonder geïmporteerde albums aan te raken.
 
 ## Afgerond in v2.6.2
 - [x] **Multi-core parallelle scanners** (`ai_structure.py`, `audio_analyzer.py`, `fingerprint.py`):

@@ -9,7 +9,7 @@ from typing import Any, Optional
 import httpx
 
 from app.config import config
-from app.utils import extract_year, parse_volume_number
+from app.utils import extract_year, parse_volume_number, title_belongs_to_series
 
 logger = logging.getLogger(__name__)
 
@@ -330,6 +330,9 @@ class MusicBrainzClient:
                     hits = sum(1 for tok in ref_tokens if tok in norm_title)
                     if hits / len(ref_tokens) < 0.72:
                         continue
+                check_ref = series_title or q
+                if check_ref and not title_belongs_to_series(rel_title, check_ref):
+                    continue
 
                 seen_rg_ids.add(rg_id)
                 seen_norm_titles.add(norm_title)

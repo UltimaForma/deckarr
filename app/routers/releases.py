@@ -124,7 +124,7 @@ def cleanup_wanted_releases(
     NEVER touches imported, curated, or downloading albums on disk!
     """
     from app.services.metadata.aggregator import _titles_refer_to_same_release
-    from app.utils import normalize_text, parse_volume_number
+    from app.utils import normalize_text, parse_volume_number, title_belongs_to_series
 
     all_series = db.query(Series).all()
     to_delete_ids: set[int] = set()
@@ -217,11 +217,16 @@ def cleanup_wanted_releases(
                             matched_imp.musicbrainz_release_group_id = w.musicbrainz_release_group_id
                         if not matched_imp.cover_url and w.cover_url:
                             matched_imp.cover_url = w.cover_url
-            # 3) Wrong-number Discogs/MB mismatch (e.g. "10 Years Of Anjunabeats" inside "20 Years of Anjuna")
-            if not reason and payload.remove_wrong_series_hits and series_nums:
-                cand_nums = set(re.findall(r"\b(\d+)\b", normalize_text(w.title or "")))
-                if not all(sn in cand_nums for sn in series_nums):
-                    reason = f"Wrong series number (expected {', '.join(series_nums)})"
+            # 3) Spin-off / label-sampler / wrong-number Discogs/MB mismatch
+            # (e.g. 'Anjunadeep Explorations 22', 'Anjunadeep The Yearbook', 'Anjunabeats Sampler', '10 Years Of Anjunabeats')
+            if not reason and payload.remove_wrong_series_hits and series.entry_kind != "artist":
+                if series_nums:
+                    cand_nums = set(re.findall(r"\b(\d+)\b", normalize_text(w.title or "")))
+                    if not all(sn in cand_nums for sn in series_nums):
+                        reason = f"Wrong series number (expected {', '.join(series_nums)})"
+                        wrong_series_count += 1
+                if not reason and not title_belongs_to_series(w.title or "", series.title or ""):
+                    reason = f"Spin-off / label sampler (not part of '{series.title}')"
                     wrong_series_count += 1
 
             if reason:

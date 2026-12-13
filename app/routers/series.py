@@ -4,10 +4,11 @@ import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Release, Series
+from app.models import HistoryEvent, Release, Series
 from app.schemas import (
     MetadataSeriesResult,
     ReleaseCreateManual,
@@ -218,8 +219,11 @@ async def preview_series_editions(
     except Exception:
         dg_items = []
 
-    from app.services.metadata.aggregator import _merge_release_lists
-    merged = _merge_release_lists(mb_items, dg_items)
+    from app.services.metadata.aggregator import _enrich_authoritative_mb_with_discogs, _merge_release_lists
+    if musicbrainz_series_id and mb_items:
+        merged = _enrich_authoritative_mb_with_discogs(mb_items, dg_items, series_title=effective_title)
+    else:
+        merged = _merge_release_lists(mb_items, dg_items)
 
     unmixed_titles = [
         item["title"]
@@ -236,7 +240,7 @@ async def preview_series_editions(
         "unmixed_count": len(unmixed_titles),
         "has_unmixed": has_unmixed,
         "unmixed_samples": unmixed_titles[:5],
-        "sample_titles": [item["title"] for item in merged[:6]],
+        "sample_titles": [item["title"] for item in merged[:12]],
         "recommended_edition_mode": "both" if has_unmixed else "mixed",
     }
 
@@ -360,6 +364,84 @@ def delete_series(series_id: int, db: Session = Depends(get_db)):
     db.delete(series)
     db.commit()
     return {"ok": True, "deleted_id": series_id}
+
+
+class MatchOfficialSeriesRequest(BaseModel):
+    musicbrainz_series_id: str | None = None
+    musicbrainz_artist_id: str | None = None
+    discogs_artist_id: int | None = None
+    discogs_query: str = ""
+    official_title: str = ""
+    prune_non_matching_wanted: bool = True
+    rename_series: bool = False
+
+
+@router.post("/{series_id}/match-official")
+async def match_official_series(
+    series_id: int,
+    payload: MatchOfficialSeriesRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Bind an existing (e.g. disk-imported) Series/Compilation/Artist to a specific curated
+    MusicBrainz Series (or Discogs query), optionally pruning all old spin-off/sampler
+    WANTED rows (never touching imported/curated albums!) and refreshing cleanly.
+    """
+    series = db.query(Series).filter(Series.id == series_id).first()
+    if series is None:
+        raise HTTPException(status_code=404, detail="Series not found")
+
+    if series.entry_kind == "artist":
+        if payload.musicbrainz_artist_id:
+            series.musicbrainz_artist_id = payload.musicbrainz_artist_id.strip()
+        if payload.discogs_artist_id is not None:
+            series.discogs_artist_id = payload.discogs_artist_id
+    else:
+        series.musicbrainz_series_id = (payload.musicbrainz_series_id or "").strip() or None
+
+    if payload.discogs_query and payload.discogs_query.strip():
+        series.discogs_query = payload.discogs_query.strip()
+    elif payload.official_title and payload.official_title.strip():
+        series.discogs_query = payload.official_title.strip()
+
+    if payload.rename_series and payload.official_title and payload.official_title.strip():
+        series.title = payload.official_title.strip()
+        series.sort_title = sort_title(series.title)
+
+    removed_wanted = 0
+    if payload.prune_non_matching_wanted:
+        stale_rows = [
+            r for r in list(series.releases)
+            if r.status in ("wanted", "searching", "unmonitored") and not r.local_path
+        ]
+        for r in stale_rows:
+            db.delete(r)
+            removed_wanted += 1
+        db.flush()
+
+    db.add(
+        HistoryEvent(
+            event_type="updated",
+            series_id=series.id,
+            title=f"Matched official series: {payload.official_title or series.title}",
+            details=(
+                f"Linked MB Series={series.musicbrainz_series_id or 'none'}, "
+                f"query='{series.discogs_query}', pruned {removed_wanted} old wanted row(s)."
+            ),
+        )
+    )
+    db.commit()
+
+    aggregator = MetadataAggregator.from_db(db)
+    stats = await aggregator.refresh_series(db, series)
+    return {
+        "ok": True,
+        "series_id": series.id,
+        "title": series.title,
+        "musicbrainz_series_id": series.musicbrainz_series_id,
+        "removed_wanted": removed_wanted,
+        **stats,
+    }
 
 
 @router.post("/{series_id}/refresh")
