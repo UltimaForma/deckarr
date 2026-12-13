@@ -2,6 +2,7 @@
 
 import json
 import re
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Optional
 
@@ -278,6 +279,17 @@ def inspect_release_tracks(db: Session, release: Release) -> dict[str, Any]:
     }
 
 
+_TITLE_NOISE_RE = re.compile(
+    r"\b(?:mixed|unmixed|original\s+mix|extended\s+mix|club\s+mix|radio\s+edit|album\s+mix|intro\s+mix)\b",
+    re.IGNORECASE,
+)
+_ARTIST_STOP_TOKENS = {"feat", "ft", "featuring", "pres", "presents", "and", "vs", "x", "with", "the"}
+
+
+def _clean_track_cmp(text: str) -> str:
+    return re.sub(r"\s+", " ", _TITLE_NOISE_RE.sub(" ", normalize_text(text))).strip()
+
+
 def _find_matching_local_track(
     local_tracks: list[dict[str, Any]],
     used_indices: set[int],
@@ -287,16 +299,21 @@ def _find_matching_local_track(
     artist: str,
 ) -> Optional[int]:
     """
-    Match an official track to a local file strictly requiring real title or artist similarity.
-    NEVER match two unrelated songs purely because both are Track #1 on Disc 1!
+    Match an official track to a local file tolerating minor spelling typos (e.g. 'Silhoutte' vs 'Silhouette')
+    and 'feat.' / '&' artist formatting differences, while NEVER matching unrelated tracks purely by track #.
     """
     norm_title = normalize_text(title)
+    clean_title = _clean_track_cmp(title)
     norm_artist = normalize_text(artist)
+    artist_tokens = [t for t in norm_artist.split() if len(t) > 1 and t not in _ARTIST_STOP_TOKENS]
     clean_num = re.sub(r"[^0-9]", "", track_num or "").lstrip("0")
 
     best_idx: Optional[int] = None
     best_score = 0
-    title_tokens = [t for t in norm_title.split() if len(t) > 1 and t not in {"the", "of", "and", "in", "a", "mix", "remix", "original", "extended", "edit", "radio", "version"}]
+    title_tokens = [
+        t for t in clean_title.split()
+        if len(t) > 1 and t not in {"the", "of", "and", "in", "a", "mix", "remix", "original", "extended", "edit", "radio", "version"}
+    ]
     if not title_tokens:
         title_tokens = [t for t in norm_title.split() if len(t) > 1]
 
@@ -304,22 +321,47 @@ def _find_matching_local_track(
         if idx in used_indices:
             continue
         lt_norm_title = normalize_text(lt["title"])
+        lt_clean_title = _clean_track_cmp(lt["title"])
         lt_norm_file = normalize_text(lt["file_name"])
         lt_norm_artist = normalize_text(lt["artist"])
+        lt_title_words = lt_clean_title.split() or lt_norm_title.split()
         lt_num = re.sub(r"[^0-9]", "", lt["track_number"] or "").lstrip("0")
 
         title_score = 0
-        if norm_title and lt_norm_title and (norm_title == lt_norm_title or norm_title in lt_norm_title or lt_norm_title in norm_title):
+        if clean_title and lt_clean_title and (clean_title == lt_clean_title or clean_title in lt_clean_title or lt_clean_title in clean_title):
             title_score = 60
-        elif title_tokens:
-            hits = sum(1 for tok in title_tokens if re.search(rf"\b{re.escape(tok)}\b", lt_norm_title) or re.search(rf"\b{re.escape(tok)}\b", lt_norm_file))
-            ratio = hits / len(title_tokens)
-            if ratio >= 0.6:
-                title_score = int(50 * ratio)
+        elif norm_title and lt_norm_title and (norm_title == lt_norm_title or norm_title in lt_norm_title or lt_norm_title in norm_title):
+            title_score = 60
+        else:
+            # 1) Whole-title fuzzy ratio (handles 1-2 char typos like 'Silhoutte' vs 'Silhouette' -> 0.96!)
+            if clean_title and lt_clean_title:
+                seq_ratio = SequenceMatcher(None, clean_title, lt_clean_title).ratio()
+                if seq_ratio >= 0.78:
+                    title_score = max(title_score, int(58 * seq_ratio))
+            # 2) Token-level exact + typo-tolerant fuzzy overlap
+            if title_score == 0 and title_tokens:
+                hits = 0
+                for tok in title_tokens:
+                    if re.search(rf"\b{re.escape(tok)}\b", lt_norm_title) or re.search(rf"\b{re.escape(tok)}\b", lt_norm_file):
+                        hits += 1
+                    elif len(tok) >= 4 and any(SequenceMatcher(None, tok, w).ratio() >= 0.82 for w in lt_title_words if len(w) >= 4):
+                        hits += 1
+                ratio = hits / len(title_tokens)
+                if ratio >= 0.6:
+                    title_score = int(50 * ratio)
 
+        # Artist match: exact substring OR token overlap (handles 'Yotto, Sansa' vs 'Yotto feat. Sansa'!)
         artist_score = 0
         if norm_artist and (norm_artist in lt_norm_artist or lt_norm_artist in norm_artist or norm_artist in lt_norm_file):
             artist_score = 20
+        elif artist_tokens:
+            lt_art_words = set(lt_norm_artist.split()) | set(lt_norm_file.split())
+            a_hits = sum(
+                1 for tok in artist_tokens
+                if tok in lt_art_words or (len(tok) >= 4 and any(SequenceMatcher(None, tok, w).ratio() >= 0.84 for w in lt_art_words if len(w) >= 4))
+            )
+            if a_hits / len(artist_tokens) >= 0.65:
+                artist_score = 20
 
         # Mandatory gate: require a real title match (or artist match + same track number)
         if title_score == 0 and not (artist_score >= 20 and clean_num and lt_num == clean_num):
