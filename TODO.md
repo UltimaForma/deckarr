@@ -13,6 +13,12 @@
 - [ ] **Rekordbox XML & M3U8 Exporteren:** Alle berekende BPM, Camelot Keys, AI-downbeats en IN/OUT cuepoints exporteren naar `rekordbox.xml` / `.m3u8`.
 - [ ] **Media Session API:** Ondersteuning voor toetsenbord-mediatoetsen, Bluetooth-koptelefoon en Windows/telefoon lockscreen (met tracktitel & cover).
 
+## Afgerond in v2.8.1
+- [x] **Volledige download-controle + automatische blocklist & fallback retry (`sabnzbd.py`, `scheduler.py`, `search_manager.py`):**
+  - Detecteert mislukte/incomplete SABnzbd-downloads (missing articles, repair/unpack failed, encrypted, 0 audiobestanden, corrupte bestanden of <60% van verwachte tracks op een losse-track release — doorlopende 1-file/CUE mixen blijven gewoon geldig!).
+  - Verwijdert mislukte/incomplete downloads + restbestanden automatisch uit SABnzbd/qBittorrent.
+  - Blocklist de mislukte release automatisch zodat hij nooit opnieuw wordt gepakt, en zoekt direct via álle actieve indexers (**SABnzbd én qBittorrent**) naar het beste werkende alternatief (max 5 pogingen per release; aan/uit te zetten in Settings).
+
 ## Afgerond in v2.8.0
 - [x] **Betrouwbare Auto-Import & automatische SABnzbd / qBittorrent opruiming (`scheduler.py`, `sabnzbd.py`, `qbittorrent.py`, `importer.py`):**
   - Slimme Docker/TrueNAS pad-herkenning: zoekt voltooide downloads niet alleen op het exacte client-pad, maar ook automatisch in Deckarr's ingestelde `Downloads Folder` (+ categorie-submappen & genormaliseerde mapnamen).

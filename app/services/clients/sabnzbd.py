@@ -66,16 +66,42 @@ class SABnzbdClient(BaseDownloadClient):
                 )
             )
 
-        # Recent history (completed / failed)
+        # Recent history (completed / failed / incomplete)
         h_data = await self._api("history", {"limit": 80})
         for slot in (h_data.get("history") or {}).get("slots") or []:
             raw_status = (slot.get("status") or "").lower()
-            if raw_status == "completed":
-                status = "completed"
-                pct = 100.0
-            elif raw_status == "failed":
+            fail_msg = (slot.get("fail_message") or "").strip()
+
+            # Inspect SABnzbd stage_log for incomplete repair / unpack / missing articles even if status looks ambiguous
+            stage_fail = ""
+            for st_entry in slot.get("stage_log") or []:
+                st_name = (st_entry.get("name") or "").lower()
+                st_actions = " ".join(str(a) for a in (st_entry.get("actions") or []))
+                st_low = st_actions.lower()
+                if any(
+                    bad in st_low
+                    for bad in (
+                        "repair failed",
+                        "unpacking failed",
+                        "encrypted",
+                        "aborted",
+                        "missing articles",
+                        "out of your server",
+                        "not enough repair blocks",
+                        "crc error",
+                    )
+                ):
+                    stage_fail = f"{st_name}: {st_actions[:180]}"
+                    break
+
+            if raw_status in {"failed", "aborted", "deleted"} or fail_msg or stage_fail:
                 status = "failed"
                 pct = 0.0
+                if not fail_msg:
+                    fail_msg = stage_fail or f"SABnzbd reported status '{raw_status}'"
+            elif raw_status == "completed":
+                status = "completed"
+                pct = 100.0
             else:
                 status = "downloading"
                 pct = 95.0
@@ -88,7 +114,7 @@ class SABnzbdClient(BaseDownloadClient):
                     progress=pct,
                     status=status,
                     output_path=self.remap_path(storage),
-                    error_message=slot.get("fail_message") or "",
+                    error_message=fail_msg,
                 )
             )
         return results

@@ -12,6 +12,7 @@ from app.services.clients.factory import build_download_client
 from app.services.indexers.slskd_search import search_slskd
 from app.services.indexers.torznab import search_torznab_newznab
 from app.services.parser import build_search_queries, score_candidate
+from app.utils import normalize_text
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +81,19 @@ async def search_release_candidates(
             if key not in dedup:
                 dedup[key] = item
 
+    # Build automatic blocklist from previously failed / incomplete downloads for this release
+    failed_rows = (
+        db.query(DownloadItem.title, DownloadItem.size_bytes, DownloadItem.indexer_name)
+        .filter(DownloadItem.release_id == release.id, DownloadItem.status == "failed")
+        .all()
+    )
+    failed_norm_titles = {normalize_text(r[0]) for r in failed_rows if r[0]}
+    failed_exact_keys = {
+        (normalize_text(r[0]), int(r[1] or 0))
+        for r in failed_rows
+        if r[0]
+    }
+
     scored_results: list[dict[str, Any]] = []
     for item in dedup.values():
         scored = score_candidate(
@@ -91,12 +105,25 @@ async def search_release_candidates(
             seeders=item.get("seeders"),
             protocol=item.get("protocol", "torrent"),
         )
+        cand_norm = normalize_text(item["title"])
+        cand_size = int(item.get("size_bytes", 0) or 0)
+        is_blocklisted = bool(
+            cand_norm
+            and (
+                (cand_norm, cand_size) in failed_exact_keys
+                or cand_norm in failed_norm_titles
+            )
+        )
+        rejected = scored.rejected or is_blocklisted
+        rej_reasons = list(scored.rejection_reasons)
+        if is_blocklisted:
+            rej_reasons.append("Previously failed / incomplete (blocklisted)")
         scored_results.append({
             **item,
             "quality": scored.quality,
             "score": scored.score,
-            "rejected": scored.rejected,
-            "rejection_reasons": scored.rejection_reasons,
+            "rejected": rejected,
+            "rejection_reasons": rej_reasons,
             "score_breakdown": scored.score_breakdown,
         })
 
@@ -159,27 +186,55 @@ async def grab_candidate(
     return dl_item
 
 
-async def auto_search_and_grab(db: Session, release: Release) -> dict[str, Any]:
-    """Search indexers for a release and automatically grab the top non-rejected match."""
+async def auto_search_and_grab(
+    db: Session,
+    release: Release,
+    failed_protocol: str = "",
+) -> dict[str, Any]:
+    """
+    Search ALL enabled indexers (Usenet/SABnzbd + Torrent/qBittorrent + slskd) for a release
+    and automatically grab the top non-rejected, non-blocklisted candidate that has an enabled client.
+    """
     candidates = await search_release_candidates(db, release)
-    valid = [c for c in candidates if not c["rejected"]]
+    enabled_protocols = {
+        c.protocol
+        for c in db.query(DownloadClient.protocol).filter(DownloadClient.enabled.is_(True)).all()
+    }
+    valid = [
+        c for c in candidates
+        if not c["rejected"] and c.get("protocol", "torrent") in enabled_protocols
+    ]
     if not valid:
         return {
             "grabbed": False,
             "candidates_found": len(candidates),
-            "message": "No matching compilation releases passed quality & volume checks.",
+            "message": "No working alternative releases passed quality, client & blocklist checks.",
         }
 
-    best = valid[0]
-    dl = await grab_candidate(db, release, best)
+    # Try candidates in ranked order (if one client rejects an NZB/magnet, seamlessly try the next!)
+    last_err = ""
+    for cand in valid[:5]:
+        try:
+            dl = await grab_candidate(db, release, cand)
+            return {
+                "grabbed": True,
+                "download_id": dl.id,
+                "title": cand["title"],
+                "quality": cand["quality"],
+                "protocol": cand.get("protocol", ""),
+                "score": cand["score"],
+                "indexer": cand["indexer_name"],
+                "candidates_found": len(candidates),
+            }
+        except Exception as exc:
+            last_err = str(exc)
+            logger.warning("Candidate grab failed for '%s' (%s): %s", cand["title"], cand.get("protocol"), exc)
+            continue
+
     return {
-        "grabbed": True,
-        "download_id": dl.id,
-        "title": best["title"],
-        "quality": best["quality"],
-        "score": best["score"],
-        "indexer": best["indexer_name"],
+        "grabbed": False,
         "candidates_found": len(candidates),
+        "message": f"All top alternatives failed to enqueue: {last_err}",
     }
 
 

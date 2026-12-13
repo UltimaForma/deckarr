@@ -6358,6 +6358,13 @@ async function renderMediaSettingsTab() {
             <option value="false" ${s.remove_completed_downloads === "false" ? "selected" : ""}>Disabled (keep in client history / seeding)</option>
           </select>
         </div>
+        <div class="form-field">
+          <label>Failed / Incomplete Download Auto-Retry</label>
+          <select id="set-auto-retry">
+            <option value="true" ${s.auto_retry_failed_downloads !== "false" ? "selected" : ""}>Enabled (blocklist &amp; search SABnzbd + qBittorrent)</option>
+            <option value="false" ${s.auto_retry_failed_downloads === "false" ? "selected" : ""}>Disabled (mark as Wanted only)</option>
+          </select>
+        </div>
       </div>
       <div class="form-actions">
         <button class="btn btn-primary" onclick="saveMediaSettings()">Save Settings</button>
@@ -6459,6 +6466,7 @@ async function saveMediaSettings() {
         import_mode: document.getElementById("set-mode").value,
         write_tags: document.getElementById("set-tags").value,
         remove_completed_downloads: document.getElementById("set-remove-completed")?.value || "true",
+        auto_retry_failed_downloads: document.getElementById("set-auto-retry")?.value || "true",
       }),
     });
     toast("Settings saved!", "success");
