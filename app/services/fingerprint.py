@@ -2,6 +2,7 @@
 
 import base64
 import logging
+import os
 import shutil
 import struct
 import subprocess
@@ -573,7 +574,8 @@ def _run_loose_fingerprint_worker(force: bool) -> None:
 
         if to_compute:
             pending_commits = 0
-            with ThreadPoolExecutor(max_workers=4) as pool:
+            max_w = max(4, min(8, (os.cpu_count() or 4) - 2))
+            with ThreadPoolExecutor(max_workers=max_w) as pool:
                 futures = {pool.submit(_compute_one_worker, p_str): p_str for p_str in to_compute}
                 for fut in as_completed(futures):
                     with _fp_lock:

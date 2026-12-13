@@ -4,6 +4,7 @@ import array
 import json
 import logging
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -1211,7 +1212,8 @@ def _run_loose_analysis_worker(requested_paths: list[str], force: bool) -> None:
 
         if to_compute:
             pending_commits = 0
-            with ThreadPoolExecutor(max_workers=4) as pool:
+            max_w = max(4, min(8, (os.cpu_count() or 4) - 2))
+            with ThreadPoolExecutor(max_workers=max_w) as pool:
                 futures = {pool.submit(_analyze_one_worker, p_str): p_str for p_str in to_compute}
                 for fut in as_completed(futures):
                     with _analysis_lock:
