@@ -1,7 +1,14 @@
 # Deckarr — Roadmap & Changelog Notes
 
 ## Openstaande aanpassingen (To-Do)
-- [ ] **UI-consistentie Loose Tracks kaart `⚠ NAME CONFLICTS`:** De oranje kleurrand staat nu aan de bovenkant (`border-top`) in plaats van aan de linkerkant (`border-left`) zoals bij de andere 4 kaarten.
+*(Momenteel leeg — alle wensen zijn verwerkt!)*
+
+## Afgerond in v2.6.1
+- [x] **UI-consistentie Loose Tracks kaart `⚠ NAME CONFLICTS`:** Oranje rand netjes aan de linkerkant (`.kpi-card.conflict`, zelfde 4px links als de andere 4 kaarten).
+- [x] **Rustige, opgeschoonde Loose Tracks pagina:**
+  - Alle 5 statistiek-kaarten zijn nu direct klikbare filters (dubbele filter-pill rij & drukke kleur-legenda verwijderd).
+  - Eén strakke werkbalk: zoekbalk + ruime `BPM min` / `BPM max` / `Key`-velden links, en rechts alleen `🎧 Harmonic DJ Mix` + één opgeruimd `🛠️ Scan & Tools ▾`-menu met alle scans, Rekordbox XML, Fake-FLAC/Duplicates filters en Audio Match %.
+  - Selectiebalk (`Clean Names & Tags` / `Delete Selected`) verschijnt nu alleen zodra je ≥1 track aanvinkt.
 
 ## Afgerond in v2.6.0
 - [x] **Multi-Style DJ Automix Transitions** (`audio_engine.js`):

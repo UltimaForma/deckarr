@@ -3866,10 +3866,9 @@ function changeLooseMinSim(val) {
 
 async function renderLooseTracks(forceReload = false) {
   setHeader(
-    "Loose Tracks & Duplicate Report",
-    "Inspect kept tracks for exact duplicates, quality diffs & Chromaprint acoustic audio matches — nothing is ever auto-deleted.",
+    "Loose Tracks",
+    "Browse curated tracks, launch Beatmatched DJ Mixes, or click any card below to inspect duplicates — nothing is ever auto-deleted.",
     `
-      <button class="btn" onclick="startLooseFingerprintScan(false)" title="Compute Chromaprint acoustic fingerprints in background to find identical songs with different names/tags">&#129516; Fingerprint Scan</button>
       <button class="btn btn-primary" onclick="renderLooseTracks(true)">&#8635; Rescan Loose Tracks</button>
     `
   );
@@ -3895,6 +3894,12 @@ async function renderLooseTracks(forceReload = false) {
       </div>
     `;
     return;
+  }
+
+  // Update subtitle subtly with folder path so we don't need a separate noisy legend strip
+  const subEl = document.getElementById("page-subtitle");
+  if (subEl && _looseReport.folder) {
+    subEl.textContent = `Folder: ${_looseReport.folder} — Click any summary card to filter; nothing is ever auto-deleted.`;
   }
 
   container.innerHTML = `
@@ -3934,42 +3939,35 @@ async function renderLooseTracks(forceReload = false) {
         <div class="progress-fill" id="ai-job-fill" style="width:0%"></div>
       </div>
     </div>
+
     <div class="kpi-grid" id="loose-kpi-grid"></div>
+
     <div class="panel">
-      <div class="toolbar" style="margin-bottom:12px;">
-        <div class="pill-group" id="loose-filter-pills"></div>
-        <input type="text" id="loose-search-input" placeholder="Search artist, title, or filename..." style="max-width:250px;" />
-        <input type="number" id="loose-bpm-min" placeholder="BPM min" style="max-width:95px;" title="Filter minimum BPM (e.g. 136)" />
-        <input type="number" id="loose-bpm-max" placeholder="BPM max" style="max-width:95px;" title="Filter maximum BPM (e.g. 142)" />
-        <input type="text" id="loose-key-filter" placeholder="Key (e.g. 8A)" style="max-width:110px;" title="Filter Camelot Key (e.g. 8A, 11B)" />
-        <select id="loose-min-sim" onchange="changeLooseMinSim(this.value)" style="max-width:190px;" title="Minimum acoustic fingerprint similarity % for Audio Matches">
-          <option value="86" ${_looseMinSim === 86 ? "selected" : ""}>Audio Match &ge; 86% (Broad)</option>
-          <option value="90" ${_looseMinSim === 90 ? "selected" : ""}>Audio Match &ge; 90% (Balanced)</option>
-          <option value="94" ${_looseMinSim === 94 ? "selected" : ""}>Audio Match &ge; 94% (Strict)</option>
-          <option value="96" ${_looseMinSim === 96 ? "selected" : ""}>Audio Match &ge; 96% (No Intro Diffs)</option>
-          <option value="98" ${_looseMinSim === 98 ? "selected" : ""}>Audio Match &ge; 98% (Near-Exact)</option>
-        </select>
+      <div class="loose-toolbar">
+        <div class="loose-toolbar-filters">
+          <input type="text" id="loose-search-input" placeholder="Search artist, title, or filename..." style="flex:1;min-width:190px;max-width:290px;" />
+          <input type="number" id="loose-bpm-min" placeholder="BPM min" style="width:94px;" title="Filter minimum BPM (e.g. 136)" />
+          <input type="number" id="loose-bpm-max" placeholder="BPM max" style="width:94px;" title="Filter maximum BPM (e.g. 142)" />
+          <input type="text" id="loose-key-filter" placeholder="Key (8A)" style="width:96px;" title="Filter Camelot Key (e.g. 8A, 11B)" />
+          <span id="loose-active-filter-chip"></span>
+        </div>
+
+        <div class="loose-toolbar-actions">
+          <button class="btn btn-sm btn-primary" onclick="startHarmonicDjMix()" title="Sort tracks by Camelot Key &amp; BPM and start a seamless Beatmatched DJ Automix set!">&#127911; Harmonic DJ Mix</button>
+          <div class="tools-dropdown-wrap" id="loose-tools-wrap">
+            <button class="btn btn-sm" id="loose-tools-toggle" onclick="toggleLooseToolsMenu(event)" title="AI Structure, BPM/Key, Fingerprint, Rekordbox XML &amp; Duplicate tools">&#128736; Scan &amp; Tools &#9662;</button>
+            <div class="tools-dropdown-menu hidden" id="loose-tools-menu"></div>
+          </div>
+        </div>
       </div>
 
-      <div class="toolbar" style="margin-bottom:12px;padding:10px 12px;background:var(--bg-body);border:1px solid var(--border);border-radius:8px;">
+      <div class="loose-selection-bar hidden" id="loose-selection-bar">
+        <strong id="loose-sel-count" style="font-size:0.83rem;color:var(--accent);">0 selected</strong>
         <button class="btn btn-sm" onclick="looseSelectVisible(true)">Select Visible</button>
-        <button class="btn btn-sm" onclick="looseSelectVisible(false)">Clear Selection</button>
-        <button class="btn btn-sm btn-warn" onclick="looseSelectAutoDuplicates()">Select Exact &amp; Lower-Quality Dups</button>
-        <button class="btn btn-sm btn-primary" onclick="startHarmonicDjMix()" title="Sort tracks by Camelot Key &amp; BPM and start a seamless Beatmatched DJ Automix set!">&#127911; Harmonic DJ Mix</button>
-        <button class="btn btn-sm btn-primary" onclick="analyzeSelectedLooseTracks()" title="Background multi-threaded scan for BPM, Camelot Key, waveform &amp; Fake-FLAC (scans all selected tracks, or ALL unanalyzed Loose Tracks if none selected — no limit!)">&#127926; Analyze BPM / Key / FLAC</button>
-        <button class="btn btn-sm btn-primary" onclick="openAiStructureScanModal()" title="Deep AI Music Structure analysis (allin1): detects exact Intro, Drop, Outro &amp; Bar-1 Downbeats for pro DJ Automix!">&#129504; AI Structure &amp; Cues</button>
-        <button class="btn btn-sm" onclick="openRekordboxImportModal()" title="Import Hot Cues, Memory Cues &amp; Beatgrids from a Pioneer Rekordbox XML export">&#128229; Rekordbox XML</button>
-        <button class="btn btn-sm btn-success" id="loose-clean-btn" onclick="openCleanLooseTracksPreview()" disabled title="Preview &amp; apply clean Artist - Title filenames and strip extra tags (keeps BPM &amp; Camelot Key)">&#10024; Clean Names &amp; Tags (0)</button>
-        <button class="btn btn-sm btn-danger" id="loose-bulk-delete-btn" onclick="deleteSelectedLooseTracks()" disabled>Delete Selected (0)</button>
-        <span class="muted" style="margin-left:auto;font-size:0.78rem;">Deleting updates in-place without re-scanning</span>
-      </div>
-
-      <div class="muted" style="margin-bottom:12px;">
-        Folder: <code>${esc(_looseReport.folder)}</code> &nbsp;•&nbsp;
-        <span class="badge badge-exact">Red = Exact Duplicate</span>
-        <span class="badge badge-audio_match">Purple = Audio Match (Spelling Diff)</span>
-        <span class="badge badge-name_conflict">Orange = Name Conflict (Check Before Deleting!)</span>
-        <span class="badge badge-quality">Amber = Quality Diff</span>
+        <button class="btn btn-sm" onclick="looseSelectVisible(false)">Clear</button>
+        <button class="btn btn-sm btn-success" id="loose-clean-btn" onclick="openCleanLooseTracksPreview()">&#10024; Clean Names &amp; Tags (0)</button>
+        <button class="btn btn-sm btn-danger" id="loose-bulk-delete-btn" onclick="deleteSelectedLooseTracks()">Delete Selected (0)</button>
+        <span class="muted" style="margin-left:auto;font-size:0.76rem;">Deleting updates in-place without re-scanning</span>
       </div>
 
       <div class="table-wrap" id="loose-table-wrap"></div>
@@ -3984,6 +3982,92 @@ async function renderLooseTracks(forceReload = false) {
   pollLooseFingerprintStatus();
   pollLooseAnalysisStatus();
   pollAiStructureStatus();
+}
+
+function toggleLooseToolsMenu(e) {
+  if (e) e.stopPropagation();
+  const menu = document.getElementById("loose-tools-menu");
+  if (!menu) return;
+  const isOpen = !menu.classList.contains("hidden");
+  menu.classList.toggle("hidden", isOpen);
+  if (!isOpen) {
+    _renderLooseToolsMenu();
+  }
+}
+
+function closeLooseToolsMenu() {
+  const menu = document.getElementById("loose-tools-menu");
+  if (menu) menu.classList.add("hidden");
+}
+
+document.addEventListener("click", (e) => {
+  const wrap = document.getElementById("loose-tools-wrap");
+  if (wrap && !wrap.contains(e.target)) {
+    closeLooseToolsMenu();
+  }
+});
+
+function _renderLooseToolsMenu() {
+  const menu = document.getElementById("loose-tools-menu");
+  if (!menu || !_looseReport) return;
+  const tracks = _looseReport.tracks || [];
+  const flaggedCount = tracks.filter((t) => t.duplicate_status !== "unique").length;
+  const transcodeCount = tracks.filter((t) => t.is_transcode === true).length;
+
+  menu.innerHTML = `
+    <div class="tools-dropdown-section">Audio &amp; AI Scans</div>
+    <button class="tools-dropdown-item" onclick="closeLooseToolsMenu();openAiStructureScanModal()">
+      <span>&#129504; AI Structure &amp; Cues (TrackSense)</span>
+    </button>
+    <button class="tools-dropdown-item" onclick="closeLooseToolsMenu();analyzeSelectedLooseTracks()">
+      <span>&#127926; Analyze BPM / Key / Fake-FLAC</span>
+    </button>
+    <button class="tools-dropdown-item" onclick="closeLooseToolsMenu();startLooseFingerprintScan(false)">
+      <span>&#129516; Acoustic Fingerprint Scan</span>
+    </button>
+    <button class="tools-dropdown-item" onclick="closeLooseToolsMenu();openRekordboxImportModal()">
+      <span>&#128229; Import Rekordbox XML Cues</span>
+    </button>
+
+    <div class="tools-dropdown-sep"></div>
+    <div class="tools-dropdown-section">Filters &amp; Batch Actions</div>
+    <button class="tools-dropdown-item ${state.looseFilter === "flagged" ? "active-filter" : ""}" onclick="setLooseFilterUI('flagged');closeLooseToolsMenu()">
+      <span>&#128269; All Duplicates</span>
+      <span class="badge badge-unmonitored">${flaggedCount}</span>
+    </button>
+    <button class="tools-dropdown-item ${state.looseFilter === "transcode" ? "active-filter" : ""}" onclick="setLooseFilterUI('transcode');closeLooseToolsMenu()">
+      <span>&#9888; Fake-FLAC Suspects</span>
+      <span class="badge ${transcodeCount > 0 ? "badge-failed" : "badge-unmonitored"}">${transcodeCount}</span>
+    </button>
+    <button class="tools-dropdown-item" onclick="closeLooseToolsMenu();looseSelectAutoDuplicates()">
+      <span>&#129529; Select Exact &amp; Lower-Quality Dups</span>
+    </button>
+    <button class="tools-dropdown-item" onclick="closeLooseToolsMenu();looseSelectVisible(true)">
+      <span>&#9745; Select Visible Tracks</span>
+    </button>
+
+    <div class="tools-dropdown-sep"></div>
+    <div class="tools-dropdown-select-row" onclick="event.stopPropagation()">
+      <label for="loose-min-sim">Audio Match Sensitivity</label>
+      <select id="loose-min-sim" onchange="changeLooseMinSim(this.value);closeLooseToolsMenu()">
+        <option value="86" ${_looseMinSim === 86 ? "selected" : ""}>&ge; 86% (Broad)</option>
+        <option value="90" ${_looseMinSim === 90 ? "selected" : ""}>&ge; 90% (Balanced)</option>
+        <option value="94" ${_looseMinSim === 94 ? "selected" : ""}>&ge; 94% (Strict)</option>
+        <option value="96" ${_looseMinSim === 96 ? "selected" : ""}>&ge; 96% (No Intro Diffs)</option>
+        <option value="98" ${_looseMinSim === 98 ? "selected" : ""}>&ge; 98% (Near-Exact)</option>
+      </select>
+    </div>
+  `;
+}
+
+function setLooseFilterUI(nextFilter) {
+  if (nextFilter !== "all" && state.looseFilter === nextFilter) {
+    state.looseFilter = "all";
+  } else {
+    state.looseFilter = nextFilter;
+  }
+  _looseRenderLimit = 250;
+  refreshLooseReportUI(false);
 }
 
 function _getFilteredLooseTracks() {
@@ -4471,6 +4555,14 @@ function _recomputeLooseSummaryFromMemory() {
 function _updateLooseBulkButton() {
   const n = _looseSelectedPaths.size;
   const delBtn = document.getElementById("loose-bulk-delete-btn");
+  const bar = document.getElementById("loose-selection-bar");
+  const countEl = document.getElementById("loose-sel-count");
+  if (bar) {
+    bar.classList.toggle("hidden", n === 0);
+  }
+  if (countEl) {
+    countEl.textContent = `${n} track${n === 1 ? "" : "s"} selected`;
+  }
   if (delBtn) {
     delBtn.textContent = `Delete Selected (${n})`;
     delBtn.disabled = n === 0;
@@ -4489,6 +4581,8 @@ function refreshLooseReportUI(preserveScroll = true) {
   const nameConflicts = s.name_conflicts || 0;
   const fpCount = s.fingerprinted_count || 0;
   const totalFlags = s.exact_duplicates + s.quality_duplicates + audioMatches + nameConflicts;
+  if (state.looseFilter === "variant") state.looseFilter = "all";
+
   const dupBadge = document.getElementById("badge-dupes");
   if (dupBadge) {
     if (totalFlags > 0) {
@@ -4499,30 +4593,31 @@ function refreshLooseReportUI(preserveScroll = true) {
     }
   }
 
+  // Clickable KPI summary cards act directly as the primary filter (with consistent left border on all 5 cards!)
   const kpi = document.getElementById("loose-kpi-grid");
   if (kpi) {
     kpi.innerHTML = `
-      <div class="kpi-card info">
+      <div class="kpi-card info clickable ${state.looseFilter === "all" ? "active" : ""}" onclick="setLooseFilterUI('all')" title="Show all Loose Tracks">
         <div class="kpi-label">Total Loose Tracks</div>
         <div class="kpi-value">${s.total_tracks}</div>
-        <div class="muted">${formatBytes(s.total_size_bytes)} • ${fpCount} fingerprinted</div>
+        <div class="muted">${formatBytes(s.total_size_bytes)} &bull; ${fpCount} fingerprinted</div>
       </div>
-      <div class="kpi-card exact">
+      <div class="kpi-card exact clickable ${state.looseFilter === "exact" ? "active" : ""}" onclick="setLooseFilterUI('exact')" title="Click to filter Exact Duplicates">
         <div class="kpi-label">Exact Duplicates</div>
         <div class="kpi-value" style="color:var(--danger);">${s.exact_duplicates}</div>
         <div class="muted">Same track, length &amp; format</div>
       </div>
-      <div class="kpi-card variant">
+      <div class="kpi-card variant clickable ${state.looseFilter === "audio_match" ? "active" : ""}" onclick="setLooseFilterUI('audio_match')" title="Click to filter Audio Matches (Spelling Diff)">
         <div class="kpi-label">Audio Matches (Spelling)</div>
         <div class="kpi-value" style="color:var(--purple);">${audioMatches}</div>
         <div class="muted">Same song, slight artist/mix tag diff</div>
       </div>
-      <div class="kpi-card" style="border-top:3px solid #f97316;">
+      <div class="kpi-card conflict clickable ${state.looseFilter === "name_conflict" ? "active" : ""}" onclick="setLooseFilterUI('name_conflict')" title="Click to filter Name Conflicts (Check before deleting!)">
         <div class="kpi-label">&#9888; Name Conflicts</div>
         <div class="kpi-value" style="color:#fb923c;">${nameConflicts}</div>
         <div class="muted">Same audio, totally different name</div>
       </div>
-      <div class="kpi-card quality">
+      <div class="kpi-card quality clickable ${state.looseFilter === "quality" ? "active" : ""}" onclick="setLooseFilterUI('quality')" title="Click to filter Quality Differences">
         <div class="kpi-label">Quality Differences</div>
         <div class="kpi-value" style="color:var(--warn);">${s.quality_duplicates}</div>
         <div class="muted">${formatBytes(s.reclaimable_bytes)} reclaimable total</div>
@@ -4530,28 +4625,22 @@ function refreshLooseReportUI(preserveScroll = true) {
     `;
   }
 
-  const pills = document.getElementById("loose-filter-pills");
-  if (pills) {
-    const flaggedRowsCount = (_looseReport.tracks || []).filter((t) => t.duplicate_status !== "unique").length;
-    const audioMatchRowsCount = (_looseReport.tracks || []).filter((t) => t.duplicate_status === "audio_match").length;
-    const nameConflictRowsCount = (_looseReport.tracks || []).filter((t) => t.duplicate_status === "name_conflict").length;
-    if (state.looseFilter === "variant") state.looseFilter = "all";
-    pills.innerHTML = `
-      <button class="pill-btn ${state.looseFilter === "all" ? "active" : ""}" data-filter="all">All Tracks (${s.total_tracks})</button>
-      <button class="pill-btn ${state.looseFilter === "flagged" ? "active" : ""}" data-filter="flagged">All Duplicates (${flaggedRowsCount})</button>
-      <button class="pill-btn ${state.looseFilter === "audio_match" ? "active" : ""}" data-filter="audio_match">Audio Matches (${audioMatchRowsCount})</button>
-      <button class="pill-btn ${state.looseFilter === "name_conflict" ? "active" : ""}" data-filter="name_conflict">&#9888; Name Conflicts (${nameConflictRowsCount})</button>
-      <button class="pill-btn ${state.looseFilter === "exact" ? "active" : ""}" data-filter="exact">Exact Only</button>
-      <button class="pill-btn ${state.looseFilter === "quality" ? "active" : ""}" data-filter="quality">Quality Diffs</button>
-      <button class="pill-btn ${state.looseFilter === "transcode" ? "active" : ""}" data-filter="transcode">Fake-FLAC Suspects</button>
-    `;
-    pills.onclick = (e) => {
-      const btn = e.target.closest(".pill-btn");
-      if (!btn) return;
-      state.looseFilter = btn.dataset.filter;
-      _looseRenderLimit = 250;
-      refreshLooseReportUI(false);
+  // Show a compact removable chip ONLY when a special filter (All Duplicates / Fake-FLAC) is active
+  const chipEl = document.getElementById("loose-active-filter-chip");
+  if (chipEl) {
+    const filterNames = {
+      flagged: "All Duplicates",
+      transcode: "⚠ Fake-FLAC Suspects",
+      exact: "Exact Duplicates",
+      audio_match: "Audio Matches",
+      name_conflict: "⚠ Name Conflicts",
+      quality: "Quality Diffs",
     };
+    if (state.looseFilter && state.looseFilter !== "all" && filterNames[state.looseFilter]) {
+      chipEl.innerHTML = `<button class="btn btn-sm" onclick="setLooseFilterUI('all')" title="Clear filter" style="border-color:var(--accent);color:var(--accent);">${filterNames[state.looseFilter]} &times;</button>`;
+    } else {
+      chipEl.innerHTML = "";
+    }
   }
 
   paintLooseTable(preserveScroll, savedY);
