@@ -2893,7 +2893,7 @@ async function applyOfficialSeriesMatch(seriesId, idx) {
       "success"
     );
     renderSeriesDetail(seriesId);
-    loadDashboardStats();
+    refreshSystemStatus();
   } catch (err) {
     toast(err.message, "error");
   }
@@ -3022,7 +3022,7 @@ async function submitLinkReleaseFolder(releaseId, seriesId, folderPath) {
     toast(`Linked folder (${res.track_count} tracks • ${res.quality})${extra}`, "success");
     closeModal();
     renderSeriesDetail(seriesId);
-    loadDashboardStats();
+    refreshSystemStatus();
   } catch (err) {
     toast(err.message, "error");
   }
@@ -3035,7 +3035,7 @@ async function submitUnlinkReleaseFolder(releaseId, seriesId) {
     toast("Folder unlinked (files on disk untouched).", "info");
     closeModal();
     renderSeriesDetail(seriesId);
-    loadDashboardStats();
+    refreshSystemStatus();
   } catch (err) {
     toast(err.message, "error");
   }
