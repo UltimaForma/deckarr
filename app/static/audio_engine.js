@@ -722,7 +722,9 @@
       if (!dur || !Number.isFinite(dur) || dur < 8) return null;
 
       const mode = this.settings.mode;
-      if (mode === "direct" || mode === "gapless") {
+      const metaA = active.meta || {};
+      // Already-mixed DJ album tracks play 0 ms Gapless back-to-back (never double-mix or cut early on IN/OUT cues!)
+      if (metaA.is_mixed_album || mode === "direct" || mode === "gapless") {
         return { triggerSec: Math.max(1, dur - 0.045), transitionSec: 0.03, mode: "gapless" };
       }
 
@@ -732,7 +734,6 @@
       }
 
       // Trance DJ Automix mode
-      const metaA = active.meta || {};
       const bpmA = metaA.bpm && metaA.bpm >= 80 && metaA.bpm <= 185 ? metaA.bpm : 134;
       const beatSec = 60.0 / bpmA;
       const desiredBeats = Number(this.settings.automixBeats) || 32;
@@ -767,7 +768,7 @@
     }
 
     _computeSnappedStartB(metaB) {
-      if (!metaB || !this.settings.smartCues) return 0.0;
+      if (!metaB || metaB.is_mixed_album || !this.settings.smartCues) return 0.0;
       let startB = typeof metaB.mix_in_sec === "number" && metaB.mix_in_sec > 0.15 ? metaB.mix_in_sec : 0.0;
       const dbs = Array.isArray(metaB.downbeats) ? metaB.downbeats : null;
       if (dbs && dbs.length >= 2) {

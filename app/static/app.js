@@ -246,7 +246,11 @@ async function _loadCurrentQueueTrack() {
   playerState.beatOffsetSec = track.beat_offset_sec ?? null;
   playerState.mixInSec = track.mix_in_sec ?? null;
   playerState.mixOutSec = track.mix_out_sec ?? null;
+  playerState.isMixedAlbum = Boolean(track.is_mixed_album);
   playerState.bpmLoading = true;
+  document.querySelectorAll(".player-cue-in, .player-cue-out").forEach((el) => {
+    el.style.display = playerState.isMixedAlbum ? "none" : "";
+  });
   _updatePlayerAnalysisBadges();
   _syncCueChapterTitle();
   drawWaveform();
@@ -262,6 +266,7 @@ async function _loadCurrentQueueTrack() {
       beat_offset_sec: track.beat_offset_sec ?? null,
       mix_in_sec: track.mix_in_sec ?? null,
       mix_out_sec: track.mix_out_sec ?? null,
+      is_mixed_album: Boolean(track.is_mixed_album),
     });
   } else {
     audio.src = url;
@@ -591,6 +596,7 @@ function drawWaveform() {
       }
     }
   } else if (
+    !playerState.isMixedAlbum &&
     window.CompilarrEngine &&
     window.CompilarrEngine.settings.mode === "automix" &&
     window.CompilarrEngine.settings.smartCues &&
@@ -676,6 +682,9 @@ function initWaveformPlayerEvents() {
       try {
         analysis = await api(`/api/audio/analyze?path=${encodeURIComponent(nextTrack.file_path)}`);
       } catch (_) {}
+      if (nextTrack.is_mixed_album) {
+        analysis = { ...(analysis || {}), is_mixed_album: true };
+      }
       return { queueIndex: nextIdx, track: nextTrack, analysis };
     };
     engine.onActiveDeckChanged = (promotedIdx, promotedMeta) => {
@@ -683,6 +692,10 @@ function initWaveformPlayerEvents() {
       playerState.index = promotedIdx;
       const tr = playerState.queue[promotedIdx];
       playerState.cueChapters = tr.cueChapters || [];
+      playerState.isMixedAlbum = Boolean(tr.is_mixed_album || (promotedMeta && promotedMeta.is_mixed_album));
+      document.querySelectorAll(".player-cue-in, .player-cue-out").forEach((el) => {
+        el.style.display = playerState.isMixedAlbum ? "none" : "";
+      });
       const fmtEl = document.getElementById("player-format-badge");
       if (fmtEl) {
         if (tr.format) {
@@ -2448,11 +2461,13 @@ function renderTrackDrawerContent(bodyEl, data, seriesId, entryKind) {
   const hasLocal = Boolean(data.local_path);
 
   // Build ordered playable album queue so Next/Prev plays through the whole album!
+  const albumIsMixed = (data.edition === "mixed") || ((data.release_type || "").toLowerCase() === "dj-mix");
   const playableQueue = [];
   const pathToQueueIdx = new Map();
   for (const t of data.tracks || []) {
     if (t.file_path) {
       pathToQueueIdx.set(t.file_path, playableQueue.length);
+      const trackIsMixed = albumIsMixed || /\(mixed\)/i.test(t.file_name || "") || /\(mixed\)/i.test(t.title || "");
       playableQueue.push({
         file_path: t.file_path,
         label: `${t.artist} — ${t.title}`,
@@ -2461,6 +2476,7 @@ function renderTrackDrawerContent(bodyEl, data, seriesId, entryKind) {
         camelot_key: t.camelot_key || "",
         musical_key: t.musical_key || "",
         is_transcode: t.is_transcode ?? null,
+        is_mixed_album: trackIsMixed,
       });
     }
   }

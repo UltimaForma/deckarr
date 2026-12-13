@@ -129,6 +129,8 @@ def inspect_release_tracks(db: Session, release: Release) -> dict[str, Any]:
         return {
             "release_id": release.id,
             "title": release.title,
+            "edition": release.edition or "standard",
+            "release_type": release.release_type or "",
             "disc_count": max(release.disc_count or 1, max_local_disc),
             "mixer": release.mixer,
             "disc_mixers": disc_mixers,
@@ -258,6 +260,8 @@ def inspect_release_tracks(db: Session, release: Release) -> dict[str, Any]:
     return {
         "release_id": release.id,
         "title": release.title,
+        "edition": release.edition or "standard",
+        "release_type": release.release_type or "",
         "disc_count": max(release.disc_count or 1, max_local_disc, max_off_disc),
         "mixer": release.mixer,
         "disc_mixers": disc_mixers,
