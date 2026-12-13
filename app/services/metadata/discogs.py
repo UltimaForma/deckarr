@@ -251,7 +251,7 @@ class DiscogsClient:
         )
         _EDITION_STRIP_RE = re.compile(
             r"[\(\[\{]\s*(?:un[\s\-]*mixed|mixed|continuous\s+mix|dj\s+mix|dj\s+edition|extended\s+(?:mixes|versions?|edition)|full[\s\-]*length(?:\s+unmixed)?|deluxe|special\s+edition|cd\d*|2cd|3cd)[^\)\]\}]*[\)\]\}]"
-            r"|\b(?:un[\s\-]*mixed(?:\s+edition|\s+version)?|mixed\s+edition)\b",
+            r"|\b(?:un[\s\-]*mixed(?:\s+tracks|\s+edition|\s+version|\s+mixes)?|mixed(?:\s+tracks|\s+edition)?)\b",
             re.IGNORECASE,
         )
 

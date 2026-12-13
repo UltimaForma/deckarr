@@ -214,13 +214,37 @@ class MetadataAggregator:
                     added += 1
                 else:
                     changed = False
+                    item_title_clean = (item.get("title") or "").strip()
+                    cur_title_lower = (match.title or "").lower()
+                    has_wrong_unmixed_label = (edition == "mixed") and ("unmixed" in cur_title_lower)
+                    # Repair wrong "(Unmixed Tracks)" titles on Mixed editions (or align title to official MB Series)
+                    if item_title_clean and (
+                        has_wrong_unmixed_label
+                        or (series.musicbrainz_series_id and "unmixed" not in item_title_clean.lower() and match.title != item_title_clean)
+                    ):
+                        slot_taken = any(
+                            r.id != match.id
+                            and r.edition == match.edition
+                            and r.volume_number == match.volume_number
+                            and r.title == item_title_clean
+                            for r in existing_releases
+                        )
+                        if not slot_taken:
+                            match.title = item_title_clean
+                            changed = True
                     if not match.cover_url and item.get("cover_url"):
                         match.cover_url = item["cover_url"]
                         changed = True
-                    if (not match.mixer or match.mixer == "Various Artists") and item.get("mixer") and item["mixer"] != "Various Artists":
-                        match.mixer = item["mixer"]
+                    cur_mixer_norm = (match.mixer or "").strip().lower()
+                    new_mixer = (item.get("mixer") or "").strip()
+                    if (
+                        cur_mixer_norm in ("", "va", "v.a.", "various", "various artists")
+                        and new_mixer
+                        and new_mixer.lower() not in ("va", "v.a.", "various", "various artists")
+                    ):
+                        match.mixer = new_mixer
                         changed = True
-                    if not match.year and item.get("year"):
+                    if (not match.year or has_wrong_unmixed_label) and item.get("year"):
                         match.year = item["year"]
                         changed = True
                     if not match.label and item.get("label"):
