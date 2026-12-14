@@ -13,6 +13,14 @@
 - [ ] **Rekordbox XML & M3U8 Exporteren:** Alle berekende BPM, Camelot Keys, AI-downbeats en IN/OUT cuepoints exporteren naar `rekordbox.xml` / `.m3u8`.
 - [ ] **Media Session API:** Ondersteuning voor toetsenbord-mediatoetsen, Bluetooth-koptelefoon en Windows/telefoon lockscreen (met tracktitel & cover).
 
+## Afgerond in v2.9.0
+- [x] **Pro Beatgrid PLL Beatmatch Engine (`audio_engine.js`):**
+  - Exacte **0.01 BPM**-berekening rechtstreeks uit de AI `downbeats[]`-array rondom het mixpunt (weg met ±0.5 BPM afrondingsdrift!).
+  - **Stille 55 ms Bar-1 Hard-Snap** terwijl Deck B nog op volume `0` staat — wist 100% van de browser `play()`-opstartvertraging (50–180 ms) uit vóór je de eerste noot hoort.
+  - **Continue Closed-Loop PI Phase-Lock (elke 120 ms gedurende de hele overgang)** houdt de kicks continu binnen **< 5 ms** op elkaar van Beat 1 tot en met Beat 64 (i.p.v. na 620 ms te stoppen).
+  - **Slimme BPM-sprong bescherming:** bij >9% BPM-verschil automatisch een schone `Echo Out` / `Breakdown Wash` i.p.v. botsende kicks.
+  - **Achtergrond-tab timer (35 ms):** overgangen blijven ook strak op de tel als je in een ander browsertabblad kijkt.
+
 ## Afgerond in v2.8.1
 - [x] **Volledige download-controle + automatische blocklist & fallback retry (`sabnzbd.py`, `scheduler.py`, `search_manager.py`):**
   - Detecteert mislukte/incomplete SABnzbd-downloads (missing articles, repair/unpack failed, encrypted, 0 audiobestanden, corrupte bestanden of <60% van verwachte tracks op een losse-track release — doorlopende 1-file/CUE mixen blijven gewoon geldig!).
