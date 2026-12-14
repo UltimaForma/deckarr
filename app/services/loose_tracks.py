@@ -1279,7 +1279,9 @@ def apply_clean_loose_tracks(db: Session, file_paths: list[str]) -> dict[str, An
                     existing_target_a = db.query(AudioAnalysisCache).filter(AudioAnalysisCache.file_path == new_key).first()
                     if existing_target_a and existing_target_a.file_path != analysis_row.file_path:
                         db.delete(existing_target_a)
+                        db.flush()
                     analysis_row.file_path = new_key
+                    db.flush()
                     _migrate_acoustic_cache_path(old_cached_key, new_key)
                     if isinstance(_ACOUSTIC_CACHE.get("fp_path_set"), set):
                         _ACOUSTIC_CACHE["fp_path_set"].discard(old_cached_key)
@@ -1299,7 +1301,9 @@ def apply_clean_loose_tracks(db: Session, file_paths: list[str]) -> dict[str, An
                     existing_target_c = db.query(LooseTrackCache).filter(LooseTrackCache.file_path == new_key).first()
                     if existing_target_c and existing_target_c.file_path != cache_row.file_path:
                         db.delete(existing_target_c)
+                        db.flush()
                     cache_row.file_path = new_key
+                    db.flush()
                 cache_row.file_name = new_meta["file_name"]
                 cache_row.file_size = new_stat.st_size
                 cache_row.file_mtime = new_stat.st_mtime
@@ -1309,8 +1313,10 @@ def apply_clean_loose_tracks(db: Session, file_paths: list[str]) -> dict[str, An
                 cache_row.full_key = new_meta["full_key"]
                 cache_row.base_key = new_meta["base_key"]
 
+            db.commit()
             cleaned_count += 1
         except Exception as exc:
+            db.rollback()
             errors.append(f"{Path(raw).name}: {exc}")
 
     if cleaned_count > 0:
@@ -1381,7 +1387,9 @@ def apply_loose_track_identity(db: Session, file_path: str, artist: str, title: 
             existing_target_a = db.query(AudioAnalysisCache).filter(AudioAnalysisCache.file_path == new_key).first()
             if existing_target_a and existing_target_a.file_path != analysis_row.file_path:
                 db.delete(existing_target_a)
+                db.flush()
             analysis_row.file_path = new_key
+            db.flush()
             _migrate_acoustic_cache_path(old_cached_key, new_key)
             if isinstance(_ACOUSTIC_CACHE.get("fp_path_set"), set):
                 _ACOUSTIC_CACHE["fp_path_set"].discard(old_cached_key)
@@ -1401,7 +1409,9 @@ def apply_loose_track_identity(db: Session, file_path: str, artist: str, title: 
             existing_target_c = db.query(LooseTrackCache).filter(LooseTrackCache.file_path == new_key).first()
             if existing_target_c and existing_target_c.file_path != cache_row.file_path:
                 db.delete(existing_target_c)
+                db.flush()
             cache_row.file_path = new_key
+            db.flush()
         cache_row.file_name = new_meta["file_name"]
         cache_row.file_size = new_stat.st_size
         cache_row.file_mtime = new_stat.st_mtime
