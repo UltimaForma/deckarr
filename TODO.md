@@ -13,6 +13,12 @@
 - [ ] **Rekordbox XML & M3U8 Exporteren:** Alle berekende BPM, Camelot Keys, AI-downbeats en IN/OUT cuepoints exporteren naar `rekordbox.xml` / `.m3u8`.
 - [ ] **Media Session API:** Ondersteuning voor toetsenbord-mediatoetsen, Bluetooth-koptelefoon en Windows/telefoon lockscreen (met tracktitel & cover).
 
+## Afgerond in v2.9.1
+- [x] **Silent Pre-Roll Glide-Lock & Silky Pioneer DJM Transitions (`audio_engine.js`):**
+  - Verwijderde de destructieve HTTP FLAC-seek op 55 ms én het 120 ms WSOLA-gestotter: Deck B start nu ~2,2 s vóór het mixpunt **volledig gemute**, warmt Chrome's FLAC-decoder & WSOLA op en glijdt met een stille tempobeweging naar exact **0 ms Beatlock** *voordat* de fader opengaat — daarna blijft `playbackRate` rotsvast staan (alleen elke 1,6 s een onhoorbare drift-check met ±20 ms deadband).
+  - Bulletproof `_buildCleanBeatgrid`: kruiscontroleert AI `downbeats[]` tegen `meta.bpm` (vangt half-time / double-time / 3/4 / overgeslagen maten af) en neemt ook Deck A's actieve `playbackRate` mee.
+  - Zijdezachte Pioneer DJM Equal-Power S-curves, warmere filter-Q (`0.85`), 2-beat bass-swap op een exacte maatgrens, zachte mid-dip tegen limiter-pompen, en rustige 12-seconden pitch-recovery zonder klikken of harde cuts.
+
 ## Afgerond in v2.9.0
 - [x] **Pro Beatgrid PLL Beatmatch Engine (`audio_engine.js`):**
   - Exacte **0.01 BPM**-berekening rechtstreeks uit de AI `downbeats[]`-array rondom het mixpunt (weg met ±0.5 BPM afrondingsdrift!).

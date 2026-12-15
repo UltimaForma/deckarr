@@ -124,9 +124,11 @@
       this.standbyReady = false;
       this.standbySeeked = false;
       this.standbyStartSec = 0.0;
+      this.standbyPreRollSec = 0.0;
       this.standbyQueueIndex = -1;
       this.standbyMeta = null;
       this.isTransitioning = false;
+      this.isPreSyncing = false;
       this.mixNowRequested = false;
       this.transitionStage = "";
       this.transitionNextLabel = "";
@@ -137,6 +139,7 @@
       this._pllTimer = null;
       this._pllTrim = 0.0;
       this._extraTimers = [];
+      this._syncSessionId = 0;
       this.muted = false;
 
       // Callbacks wired by app.js
@@ -358,16 +361,16 @@
       highShelf.frequency.value = 5500;
       highShelf.gain.value = 0;
 
-      // Pioneer DJM Sound Color FX High-Pass & Low-Pass Filter Sweeps
+      // Pioneer DJM Sound Color FX High-Pass & Low-Pass Filter Sweeps (warm musical Q, no harsh resonance!)
       const hpf = this.ctx.createBiquadFilter();
       hpf.type = "highpass";
       hpf.frequency.value = 20;
-      hpf.Q.value = 1.45;
+      hpf.Q.value = 0.85;
 
       const lpf = this.ctx.createBiquadFilter();
       lpf.type = "lowpass";
       lpf.frequency.value = 22000;
-      lpf.Q.value = 1.15;
+      lpf.Q.value = 0.80;
 
       const rgGain = this.ctx.createGain();
       rgGain.gain.value = 1.0;
@@ -471,8 +474,9 @@
       }
       deck.xfadeGain.gain.cancelScheduledValues(now);
       deck.xfadeGain.gain.setValueAtTime(gainVal, now);
-      deck.audio.playbackRate = 1.0;
       try {
+        deck.audio.defaultPlaybackRate = 1.0;
+        deck.audio.playbackRate = 1.0;
         deck.audio.preservesPitch = true;
       } catch (_) {}
     }
@@ -565,6 +569,7 @@
     }
 
     _clearExtraTimers() {
+      this._syncSessionId++;
       for (const id of this._extraTimers) {
         clearTimeout(id);
       }
@@ -587,6 +592,7 @@
       }
       this._clearExtraTimers();
       this.isTransitioning = false;
+      this.isPreSyncing = false;
       this.mixNowRequested = false;
       this.transitionStage = "";
       this.transitionNextLabel = "";
@@ -594,6 +600,7 @@
       this.standbyReady = false;
       this.standbySeeked = false;
       this.standbyStartSec = 0.0;
+      this.standbyPreRollSec = 0.0;
       this.standbyQueueIndex = -1;
       this.standbyMeta = null;
       this._preloadRequestedForIdx = -1;
@@ -650,12 +657,12 @@
       const active = this.getActiveDeck();
       if (active.audio.paused) {
         active.audio.play().catch(() => {});
-        if (this.isTransitioning) {
+        if (this.isTransitioning || this.isPreSyncing) {
           this.getStandbyDeck().audio.play().catch(() => {});
         }
       } else {
         active.audio.pause();
-        if (this.isTransitioning) {
+        if (this.isTransitioning || this.isPreSyncing) {
           this.getStandbyDeck().audio.pause();
         }
       }
@@ -665,7 +672,7 @@
     seekActive(targetSec) {
       if (!this.ctx) return;
       const active = this.getActiveDeck();
-      if (this.isTransitioning) this.cancelActiveTransition();
+      if (this.isTransitioning || this.isPreSyncing) this.cancelActiveTransition();
       active.audio.currentTime = Math.max(0, targetSec);
       this._preloadRequestedForIdx = -1;
     }
@@ -682,35 +689,87 @@
       }
     }
 
-    _computeExactLocalBpm(meta, aroundSec, fallbackBpm) {
-      const fb = fallbackBpm && fallbackBpm >= 75 && fallbackBpm <= 190 ? fallbackBpm : (meta && meta.bpm && meta.bpm >= 75 && meta.bpm <= 190 ? meta.bpm : null);
-      const dbs = meta && Array.isArray(meta.downbeats) ? meta.downbeats : null;
-      if (!dbs || dbs.length < 6) return fb;
+    _buildCleanBeatgrid(meta) {
+      const m = meta || {};
+      const rawBpm = m.bpm && Number.isFinite(Number(m.bpm)) && Number(m.bpm) >= 65 && Number(m.bpm) <= 200 ? Number(m.bpm) : null;
+      const dbs = Array.isArray(m.downbeats) ? m.downbeats.filter((x) => typeof x === "number" && Number.isFinite(x)) : [];
 
-      // Collect clean 4/4 bar durations around the mix zone (eliminates ±0.5 BPM integer rounding drift!)
-      const localBars = [];
-      const allBars = [];
-      for (let i = 0; i < dbs.length - 1; i++) {
-        const barLen = dbs[i + 1] - dbs[i];
-        if (barLen >= 1.25 && barLen <= 3.6) {
-          allBars.push(barLen);
-          if (Math.abs(dbs[i] - aroundSec) <= 75) {
-            localBars.push(barLen);
+      let exactBpm = rawBpm;
+      let beatsPerDb = 4;
+      const validDbs = [];
+
+      if (dbs.length >= 6) {
+        // Sample core musical body (skip first 2 & last 2 bars where ambient intros/outros can jitter)
+        const startIdx = dbs.length > 14 ? 2 : 0;
+        const endIdx = dbs.length > 14 ? dbs.length - 3 : dbs.length - 2;
+        const rawBars = [];
+        for (let i = startIdx; i <= endIdx; i++) {
+          const d = dbs[i + 1] - dbs[i];
+          if (d >= 0.75 && d <= 4.5) rawBars.push(d);
+        }
+        if (rawBars.length >= 4) {
+          const sorted = [...rawBars].sort((a, b) => a - b);
+          const medBar = sorted[Math.floor(sorted.length / 2)];
+          // Tight cluster within ±3.5% of median bar length for sub-0.005 BPM accuracy
+          const tight = sorted.filter((x) => Math.abs(x - medBar) / medBar <= 0.035);
+          const avgBar = tight.length >= 3 ? tight.reduce((s, v) => s + v, 0) / tight.length : medBar;
+
+          // Cross-check derived BPM against meta.bpm so non-4/4 or half/double downbeats NEVER corrupt BPM!
+          if (rawBpm) {
+            let bestBeats = 4;
+            let bestErr = 1e9;
+            for (const candBeats of [4, 2, 8, 3, 6]) {
+              const candBpm = (candBeats * 60.0) / avgBar;
+              for (const mult of [1.0, 2.0, 0.5]) {
+                const ref = rawBpm * mult;
+                if (ref < 75 || ref > 190) continue;
+                const relErr = Math.abs(candBpm - ref) / ref;
+                const score = relErr + (candBeats === 4 ? 0 : 0.004);
+                if (score < bestErr) {
+                  bestErr = score;
+                  bestBeats = candBeats;
+                }
+              }
+            }
+            const derivedBpm = (bestBeats * 60.0) / avgBar;
+            if (bestErr <= 0.045 && derivedBpm >= 75 && derivedBpm <= 190) {
+              exactBpm = derivedBpm;
+              beatsPerDb = bestBeats;
+            }
+          } else {
+            const derived4 = 240.0 / avgBar;
+            if (derived4 >= 80 && derived4 <= 185) {
+              exactBpm = derived4;
+              beatsPerDb = 4;
+            }
+          }
+
+          // Keep only downbeats belonging to clean bars (within ±6% of expected bar duration)
+          const expBar = (beatsPerDb * 60.0) / (exactBpm || 134);
+          for (let i = 0; i < dbs.length; i++) {
+            const prevOk = i > 0 && Math.abs((dbs[i] - dbs[i - 1]) - expBar) / expBar <= 0.06;
+            const nextOk = i < dbs.length - 1 && Math.abs((dbs[i + 1] - dbs[i]) - expBar) / expBar <= 0.06;
+            if (prevOk || nextOk) validDbs.push(dbs[i]);
           }
         }
       }
-      const sample = localBars.length >= 6 ? localBars : allBars;
-      if (sample.length < 4) return fb;
-      sample.sort((a, b) => a - b);
-      const medBar = sample[Math.floor(sample.length / 2)];
-      // Average tight cluster within ±4% of median for sub-0.01 BPM accuracy
-      const tight = sample.filter((x) => Math.abs(x - medBar) / medBar <= 0.04);
-      const avgBar = tight.length >= 3 ? tight.reduce((s, v) => s + v, 0) / tight.length : medBar;
-      const exactBpm = 240.0 / avgBar;
-      if (exactBpm >= 75 && exactBpm <= 190) {
-        return exactBpm;
+
+      if (exactBpm) {
+        while (exactBpm < 85 && exactBpm > 40) exactBpm *= 2.0;
+        while (exactBpm > 185) exactBpm /= 2.0;
       }
-      return fb;
+
+      const beatSec = exactBpm ? 60.0 / exactBpm : null;
+      const offsetSec = typeof m.beat_offset_sec === "number" && Number.isFinite(m.beat_offset_sec) ? m.beat_offset_sec : 0.0;
+      return {
+        bpm: exactBpm,
+        beatSec,
+        beatsPerDb,
+        barSec: beatSec ? beatSec * beatsPerDb : null,
+        downbeats: validDbs.length >= 4 ? validDbs : [],
+        offsetSec,
+        hasDownbeats: validDbs.length >= 4,
+      };
     }
 
     _snapToDownbeats(sec, downbeats, maxSnap = 1.8) {
@@ -727,33 +786,36 @@
       return bestDiff <= maxSnap ? best : null;
     }
 
-    _getLocalBeatPhase(curSec, meta, fallbackBeatSec) {
-      const dbs = meta && Array.isArray(meta.downbeats) ? meta.downbeats : null;
-      if (dbs && dbs.length >= 4) {
-        // Binary search for exact 4/4 bar [dbs[lo], dbs[lo+1]] containing curSec -> 0 ms drift!
-        let lo = 0;
-        let hi = dbs.length - 2;
-        while (lo <= hi) {
-          const mid = (lo + hi) >> 1;
-          if (dbs[mid + 1] <= curSec) lo = mid + 1;
-          else if (dbs[mid] > curSec) hi = mid - 1;
-          else {
-            lo = mid;
-            break;
-          }
-        }
-        const idx = Math.max(0, Math.min(dbs.length - 2, lo));
-        const barLen = dbs[idx + 1] - dbs[idx];
-        if (barLen > 0.8 && barLen < 4.5) {
-          const barPhase = (curSec - dbs[idx]) / barLen; // 0..1 across 4 beats
-          const beatInBar = barPhase * 4.0;
-          const beatPhase = ((beatInBar % 1.0) + 1.0) % 1.0;
-          return { beatPhase, barPhase: ((barPhase % 1.0) + 1.0) % 1.0, localBeatSec: barLen / 4.0, hasDownbeats: true };
-        }
+    _getBeatPhaseFromGrid(curSec, grid) {
+      if (!grid || !grid.beatSec) {
+        return { beatPhase: 0, barPhase: 0, hasDownbeats: false };
       }
-      const off = meta && typeof meta.beat_offset_sec === "number" ? meta.beat_offset_sec : 0.0;
-      const beatPhase = ((((curSec - off) % fallbackBeatSec) + fallbackBeatSec) % fallbackBeatSec) / fallbackBeatSec;
-      return { beatPhase, barPhase: beatPhase, localBeatSec: fallbackBeatSec, hasDownbeats: false };
+      const beatSec = grid.beatSec;
+      const barSec = grid.barSec || beatSec * 4.0;
+      const dbs = grid.downbeats;
+
+      if (dbs && dbs.length >= 4) {
+        // Nearest clean Bar-1 downbeat anchor + exact constant beatSec (zero bar-stretch jitter!)
+        let lo = 0;
+        let hi = dbs.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (dbs[mid] < curSec) lo = mid + 1;
+          else hi = mid;
+        }
+        let anchor = dbs[lo];
+        if (lo > 0 && Math.abs(curSec - dbs[lo - 1]) < Math.abs(curSec - anchor)) {
+          anchor = dbs[lo - 1];
+        }
+        const delta = curSec - anchor;
+        const beatPhase = (((delta / beatSec) % 1.0) + 1.0) % 1.0;
+        const barPhase = (((delta / barSec) % 1.0) + 1.0) % 1.0;
+        return { beatPhase, barPhase, hasDownbeats: true };
+      }
+
+      const delta = curSec - grid.offsetSec;
+      const beatPhase = (((delta / beatSec) % 1.0) + 1.0) % 1.0;
+      return { beatPhase, barPhase: beatPhase, hasDownbeats: false };
     }
 
     _computeTriggerPoint(active) {
@@ -773,7 +835,8 @@
       }
 
       // Trance DJ Automix mode
-      const bpmA = metaA.bpm && metaA.bpm >= 80 && metaA.bpm <= 185 ? metaA.bpm : 134;
+      const gridA = this._buildCleanBeatgrid(metaA);
+      const bpmA = gridA.bpm || 134;
       const beatSec = 60.0 / bpmA;
       const desiredBeats = Number(this.settings.automixBeats) || 32;
       const desiredBars = Math.max(4, Math.round(desiredBeats / 4));
@@ -785,38 +848,33 @@
         transSec = Math.min(transSec, Math.max(6, dur - triggerSec - 0.5));
       }
 
-      // Prefer exact AI Bar-1 Downbeats array (0 ms drift even at 9:45!)
-      const dbs = Array.isArray(metaA.downbeats) ? metaA.downbeats : null;
-      const snappedDb = dbs ? this._snapToDownbeats(triggerSec, dbs, beatSec * 4.5) : null;
+      // Prefer exact clean AI Bar-1 Downbeats array (0 ms drift even at 9:45!)
+      const dbs = gridA.downbeats;
+      const snappedDb = dbs.length >= 4 ? this._snapToDownbeats(triggerSec, dbs, beatSec * 4.5) : null;
       if (snappedDb !== null) {
         triggerSec = Math.max(8, Math.min(dur - 5, snappedDb));
-        // Compute exact phrase duration directly from Deck A's real Bar-1 downbeats!
-        const dbIdx = dbs.indexOf(snappedDb);
-        if (dbIdx >= 0 && dbIdx + desiredBars < dbs.length) {
-          const exactPhrase = dbs[dbIdx + desiredBars] - dbs[dbIdx];
-          if (exactPhrase >= 5 && triggerSec + exactPhrase < dur - 0.4) {
-            transSec = exactPhrase;
-          }
+        const exactPhrase = desiredBars * (beatSec * 4.0);
+        if (exactPhrase >= 5 && triggerSec + exactPhrase < dur - 0.4) {
+          transSec = exactPhrase;
         }
       } else if (typeof metaA.beat_offset_sec === "number") {
         const k = Math.round((triggerSec - metaA.beat_offset_sec) / beatSec);
         triggerSec = Math.max(10, Math.min(dur - 4, metaA.beat_offset_sec + k * beatSec));
       }
 
-      return { triggerSec, transitionSec: transSec, mode: "automix", bpmA, beatSec };
+      return { triggerSec, transitionSec: transSec, mode: "automix", bpmA, beatSec, gridA };
     }
 
     _computeSnappedStartB(metaB) {
       if (!metaB || metaB.is_mixed_album || !this.settings.smartCues) return 0.0;
+      const gridB = this._buildCleanBeatgrid(metaB);
       let startB = typeof metaB.mix_in_sec === "number" && metaB.mix_in_sec > 0.15 ? metaB.mix_in_sec : 0.0;
-      const dbs = Array.isArray(metaB.downbeats) ? metaB.downbeats : null;
-      if (dbs && dbs.length >= 2) {
-        const snapped = this._snapToDownbeats(startB, dbs, 2.2);
+      if (gridB.downbeats.length >= 4) {
+        const snapped = this._snapToDownbeats(startB, gridB.downbeats, 2.2);
         if (snapped !== null) return Math.max(0.0, snapped);
       }
-      const bpmB = metaB.bpm && metaB.bpm >= 80 && metaB.bpm <= 185 ? metaB.bpm : null;
-      if (bpmB && typeof metaB.beat_offset_sec === "number") {
-        const bp = 60.0 / bpmB;
+      if (gridB.beatSec && typeof metaB.beat_offset_sec === "number") {
+        const bp = gridB.beatSec;
         const k = Math.max(0, Math.round((startB - metaB.beat_offset_sec) / bp));
         startB = Math.max(0.0, metaB.beat_offset_sec + k * bp);
       }
@@ -824,7 +882,7 @@
     }
 
     async _maybePreloadNext(active, plan, forceNow = false) {
-      if (this.isTransitioning || !this.onRequestNextMeta) return;
+      if (this.isTransitioning || this.isPreSyncing || !this.onRequestNextMeta) return;
       if (this._preloadRequestedForIdx === active.queueIndex) return;
       if (!forceNow && active.audio.currentTime < plan.triggerSec - 26) return;
 
@@ -847,20 +905,25 @@
         this.applyDeckReplayGain(standby, this.standbyMeta);
 
         const startB = plan.mode === "automix" ? this._computeSnappedStartB(this.standbyMeta) : 0.0;
-        this.standbyStartSec = startB;
-        this.standbySeeked = startB <= 0.015;
+        const gridB = this._buildCleanBeatgrid(this.standbyMeta);
+        const barSecB = (gridB.beatSec || 0.44) * 4.0;
+        // Park Deck B 2 bars (~3.5s) BEFORE startB when possible so Silent Pre-Roll lands right on Mix-In Beat 1!
+        const preRollB = plan.mode === "automix" && startB >= barSecB * 2.0 ? Math.max(0.0, startB - barSecB * 2.0) : startB;
 
-        // Pre-seek Deck B right after metadata loads so it is ALREADY decoded & parked on Beat 1 before the mix!
+        this.standbyStartSec = startB;
+        this.standbyPreRollSec = preRollB;
+        this.standbySeeked = preRollB <= 0.015;
+
         const onMetaLoaded = () => {
           standby.audio.removeEventListener("loadedmetadata", onMetaLoaded);
-          if (startB > 0.015 && standby.audio.duration && startB < standby.audio.duration - 8) {
+          if (preRollB > 0.015 && standby.audio.duration && preRollB < standby.audio.duration - 8) {
             const onSeekDone = () => {
               standby.audio.removeEventListener("seeked", onSeekDone);
               this.standbySeeked = true;
             };
             standby.audio.addEventListener("seeked", onSeekDone, { once: true });
             try {
-              standby.audio.currentTime = startB;
+              standby.audio.currentTime = preRollB;
             } catch (_) {
               this.standbySeeked = true;
             }
@@ -874,7 +937,7 @@
         standby.audio.load();
         this.standbyReady = true;
 
-        if (this.settings.mode === "automix" && !this.isTransitioning) {
+        if (this.settings.mode === "automix" && !this.isTransitioning && !this.isPreSyncing) {
           const rsn = this.transitionNextReason ? ` (${this.transitionNextReason})` : "";
           this._emitTransitionStatus(`🎧 Deck B Cued: ${this.transitionNextLabel}${rsn}`);
         }
@@ -887,9 +950,8 @@
       this.ensureContext();
       const active = this.getActiveDeck();
       if (!active || !active.audio.src || active.audio.paused) return false;
-      if (this.isTransitioning) return false;
+      if (this.isTransitioning || this.isPreSyncing) return false;
 
-      // Ensure DJ Automix mode is active when user explicitly asks to DJ Mix Now!
       if (this.settings.mode !== "automix") {
         this.updateSettings({ mode: "automix" });
       }
@@ -916,89 +978,95 @@
       return true;
     }
 
-    _silentHardSnapPhase(active, standby, bpmA, bpmB) {
-      if (!this.isTransitioning || !bpmA || !bpmB) return;
-      const metaA = active.meta || {};
-      const metaB = standby.meta || {};
-      const beatSecA = 60.0 / bpmA;
-      const beatSecB = 60.0 / bpmB;
+    _sampleBeatError(active, standby, gridA, gridB, alignBar, sessionId, onDone) {
+      // Average 3 readings 35ms apart using circular mean so Chrome's currentTime IPC jitter cancels out!
+      const samples = [];
+      const takeSample = () => {
+        if (sessionId !== this._syncSessionId || active.audio.paused || standby.audio.paused) return;
+        const pA = this._getBeatPhaseFromGrid(active.audio.currentTime, gridA);
+        const pB = this._getBeatPhaseFromGrid(standby.audio.currentTime, gridB);
 
-      const curA = active.audio.currentTime;
-      const curB = standby.audio.currentTime;
-      const pA = this._getLocalBeatPhase(curA, metaA, beatSecA);
-      const pB = this._getLocalBeatPhase(curB, metaB, beatSecB);
-
-      let errSec = 0;
-      if (pA.hasDownbeats && pB.hasDownbeats) {
-        // Align Beat 1 of 4/4 Bar on Deck B directly onto Beat 1 of 4/4 Bar on Deck A!
-        let errBars = pA.barPhase - pB.barPhase;
-        if (errBars > 0.5) errBars -= 1.0;
-        if (errBars < -0.5) errBars += 1.0;
-        errSec = errBars * (pB.localBeatSec * 4.0);
-        // If bar-snap would seek backward before start of file, fall back to kick-to-kick beat lock
-        if (curB + errSec < 0.0) {
-          let errBeats = pA.beatPhase - pB.beatPhase;
-          if (errBeats > 0.5) errBeats -= 1.0;
-          if (errBeats < -0.5) errBeats += 1.0;
-          errSec = errBeats * pB.localBeatSec;
-        }
-      } else {
         let errBeats = pA.beatPhase - pB.beatPhase;
         if (errBeats > 0.5) errBeats -= 1.0;
         if (errBeats < -0.5) errBeats += 1.0;
-        errSec = errBeats * pB.localBeatSec;
-      }
 
-      // Micro-seek while Deck B fader is still muted (0.0001) to wipe out 100% of Chrome play() startup latency!
-      if (Math.abs(errSec) > 0.012 && curB + errSec >= 0 && standby.audio.duration && curB + errSec < standby.audio.duration - 4) {
-        try {
-          standby.audio.currentTime = curB + errSec;
-        } catch (_) {}
-      }
+        let errBars4 = null;
+        if (alignBar && pA.hasDownbeats && pB.hasDownbeats && gridA.beatsPerDb === 4 && gridB.beatsPerDb === 4) {
+          let eb = pA.barPhase - pB.barPhase;
+          if (eb > 0.5) eb -= 1.0;
+          if (eb < -0.5) eb += 1.0;
+          errBars4 = eb * 4.0;
+        }
+        samples.push({ errBeats, errBars4 });
+
+        if (samples.length < 3) {
+          this._extraTimers.push(setTimeout(takeSample, 35));
+          return;
+        }
+
+        // Circular mean on beat error (handles ±0.5 boundary cleanly)
+        let sinSum = 0;
+        let cosSum = 0;
+        for (const s of samples) {
+          const ang = s.errBeats * Math.PI * 2.0;
+          sinSum += Math.sin(ang);
+          cosSum += Math.cos(ang);
+        }
+        let avgBeatErr = Math.atan2(sinSum, cosSum) / (Math.PI * 2.0);
+
+        // If Bar-1 alignment is within ±0.75 beats, lock full 4/4 Bar-1 onto Bar-1; else lock kick-to-kick!
+        if (alignBar && samples.every((s) => s.errBars4 !== null)) {
+          const avgBarErr = samples.reduce((a, s) => a + s.errBars4, 0) / samples.length;
+          if (Math.abs(avgBarErr) <= 0.75) {
+            avgBeatErr = avgBarErr;
+          }
+        }
+        onDone(avgBeatErr);
+      };
+      takeSample();
     }
 
-    _startContinuousPhaseLock(active, standby, bpmA, bpmB, matchedRate) {
+    _startGentleDriftGuard(active, standby, gridA, gridB, matchedRate) {
       if (this._pllTimer) {
         clearInterval(this._pllTimer);
         this._pllTimer = null;
       }
-      if (!bpmA || !bpmB) return;
-      this._pllTrim = 0.0;
-      const metaA = active.meta || {};
-      const metaB = standby.meta || {};
-      const beatSecA = 60.0 / bpmA;
-      const beatSecB = 60.0 / bpmB;
+      if (!gridA.beatSec || !gridB.beatSec) return;
+      const sessionId = this._syncSessionId;
+      let driftTrim = 0.0;
 
-      // Closed-loop Proportional-Integral (PI) Beatgrid PLL running every 120 ms across the ENTIRE transition!
+      // Ultra-gentle drift guard: checks ONLY every 1.6s (averaged) so Chrome's WSOLA NEVER stutters!
       this._pllTimer = setInterval(() => {
-        if (!this.isTransitioning || active.audio.paused || standby.audio.paused) return;
-        const pA = this._getLocalBeatPhase(active.audio.currentTime, metaA, beatSecA);
-        const pB = this._getLocalBeatPhase(standby.audio.currentTime, metaB, beatSecB);
+        if (!this.isTransitioning || sessionId !== this._syncSessionId) return;
+        if (active.audio.paused || standby.audio.paused) return;
 
-        let errBeats = pA.beatPhase - pB.beatPhase; // >0 means Deck B lags behind Deck A's kick
-        if (errBeats > 0.5) errBeats -= 1.0;
-        if (errBeats < -0.5) errBeats += 1.0;
+        this._sampleBeatError(active, standby, gridA, gridB, false, sessionId, (errBeats) => {
+          if (!this.isTransitioning || sessionId !== this._syncSessionId) return;
+          const rateA = active.audio.playbackRate || 1.0;
+          const wallBeatSec = gridA.beatSec / rateA;
+          const errSec = errBeats * wallBeatSec;
 
-        if (Math.abs(errBeats) <= 0.010) {
-          // Locked within ~4 ms! Hold steady at trimmed rate.
-          const holdRate = Math.max(0.85, Math.min(1.18, matchedRate * (1.0 + this._pllTrim)));
-          try {
-            if (Math.abs(standby.audio.playbackRate - holdRate) > 0.001) {
-              standby.audio.playbackRate = holdRate;
+          // Deadband ±20ms: leave playbackRate 100% untouched for pure audiophile smoothness!
+          if (Math.abs(errSec) <= 0.020) {
+            const steadyRate = Math.max(0.88, Math.min(1.14, matchedRate * (1.0 + driftTrim)));
+            if (Math.abs(standby.audio.playbackRate - steadyRate) > 0.0015) {
+              try {
+                standby.audio.playbackRate = steadyRate;
+              } catch (_) {}
             }
-          } catch (_) {}
-          return;
-        }
+            return;
+          }
 
-        // Integral drift trim learns exact sub-0.05 BPM difference so drift settles to 0.00 ms
-        this._pllTrim = Math.max(-0.025, Math.min(0.025, this._pllTrim + errBeats * 0.010));
-        // Smooth inaudible proportional jog-wheel bend (±5.5% max)
-        const pBend = Math.max(-0.055, Math.min(0.055, errBeats * 0.45));
-        const targetRate = Math.max(0.85, Math.min(1.18, matchedRate * (1.0 + this._pllTrim + pBend)));
-        try {
-          standby.audio.playbackRate = targetRate;
-        } catch (_) {}
-      }, 120);
+          // Whisper-tiny correction (±0.75% max) — completely inaudible, keeps kicks locked across 64 beats!
+          driftTrim = Math.max(-0.008, Math.min(0.008, driftTrim + errSec * 0.015));
+          const nudge = Math.max(-0.0075, Math.min(0.0075, errSec * 0.14));
+          const targetRate = Math.max(0.88, Math.min(1.14, matchedRate * (1.0 + driftTrim + nudge)));
+          this._pllTrim = driftTrim;
+          try {
+            standby.audio.playbackRate = targetRate;
+          } catch (_) {}
+        });
+      }, 1600);
     }
 
     _pickAutomixStyle(active, standby, bpmA, bpmB, matchedRate) {
@@ -1008,17 +1076,17 @@
         return requested;
       }
 
-      // Smart Auto DJ style picker: adapts to BPM delta & alternates naturally so sets never feel repetitive!
+      // Smart Auto DJ: smooth Trance club blends (never harsh hard-cuts!)
       const bpmGap = bpmB ? Math.abs(bpmA - bpmB) : 0;
       const rateDiff = Math.abs(matchedRate - 1.0);
 
       let pool;
-      if (bpmGap > 6.5 || rateDiff > 0.055) {
+      if (bpmGap > 7.5 || rateDiff > 0.065) {
         pool = ["echo_out", "wash"];
-      } else if (bpmGap <= 2.2) {
-        pool = ["bass_swap", "filter_blend", "bass_swap", "echo_out", "drop_swap", "wash"];
+      } else if (bpmGap <= 2.5) {
+        pool = ["bass_swap", "filter_blend", "bass_swap", "wash", "echo_out"];
       } else {
-        pool = ["filter_blend", "echo_out", "bass_swap", "wash"];
+        pool = ["filter_blend", "bass_swap", "wash", "echo_out"];
       }
 
       const filtered = pool.filter((s) => s !== this.lastAutomixStyle);
@@ -1029,331 +1097,484 @@
     }
 
     _executeTransition(active, standby, plan) {
-      this.isTransitioning = true;
+      if (this.isTransitioning || this.isPreSyncing) return;
       this.mixNowRequested = false;
       this._clearExtraTimers();
 
-      const durRem = Math.max(4, (active.audio.duration || 60) - active.audio.currentTime - 0.35);
-
-      // Compute exact sub-0.01 BPM locally from AI downbeats[] around the mix zone (eliminates integer-BPM drift!)
+      const sessionId = this._syncSessionId;
       const metaA = active.meta || {};
       const metaB = standby.meta || {};
-      const bpmA = this._computeExactLocalBpm(metaA, active.audio.currentTime, plan.bpmA || metaA.bpm || 134) || 134;
-      const bpmB = this._computeExactLocalBpm(metaB, this.standbyStartSec || 0, metaB.bpm || null);
-      const beatSec = 60.0 / bpmA;
+
+      // Non-automix modes (Gapless / Crossfade) launch immediately with zero pre-roll!
+      if (plan.mode !== "automix") {
+        this.isTransitioning = true;
+        const durRem = Math.max(0.05, (active.audio.duration || 60) - active.audio.currentTime - 0.05);
+        const T = plan.mode === "gapless" ? 0.03 : Math.min(durRem, Math.max(2, plan.transitionSec));
+        try {
+          standby.audio.defaultPlaybackRate = 1.0;
+          standby.audio.playbackRate = 1.0;
+          standby.audio.preservesPitch = true;
+        } catch (_) {}
+
+        const startSimple = () => {
+          if (!this.isTransitioning || sessionId !== this._syncSessionId) return;
+          const t0 = this.ctx.currentTime;
+          if (plan.mode === "gapless") {
+            active.xfadeGain.gain.cancelScheduledValues(t0);
+            standby.xfadeGain.gain.cancelScheduledValues(t0);
+            active.xfadeGain.gain.setValueAtTime(1.0, t0);
+            active.xfadeGain.gain.linearRampToValueAtTime(0.0, t0 + 0.025);
+            standby.xfadeGain.gain.setValueAtTime(0.0, t0);
+            standby.xfadeGain.gain.linearRampToValueAtTime(1.0, t0 + 0.025);
+            this._emitTransitionStatus("Gapless 0ms Handover");
+          } else {
+            active.xfadeGain.gain.cancelScheduledValues(t0);
+            standby.xfadeGain.gain.cancelScheduledValues(t0);
+            active.xfadeGain.gain.setValueCurveAtTime(FADE_OUT_CURVE, t0, T);
+            standby.xfadeGain.gain.setValueCurveAtTime(FADE_IN_CURVE, t0, T);
+            this._emitTransitionStatus(`Crossfade (${Math.round(T)}s) → ${this.transitionNextLabel}`);
+          }
+          this.transitionEndTimer = setTimeout(() => {
+            this._finishTransition(active, standby, 1.0);
+          }, Math.max(40, Math.round(T * 1000)));
+        };
+
+        standby.audio.play().then(startSimple).catch(() => this.cancelActiveTransition());
+        return;
+      }
+
+      // --- DJ AUTOMIX: SILENT PRE-ROLL GLIDE-LOCK (ZERO HTTP SEEK STALLS, ZERO WSOLA STUTTER!) ---
+      this.isPreSyncing = true;
+
+      // Freeze any leftover pitch recovery on Deck A so its tempo stays 100% constant during the mix!
+      if (this.pitchRecoveryTimer) {
+        clearInterval(this.pitchRecoveryTimer);
+        this.pitchRecoveryTimer = null;
+      }
+
+      const gridA = this._buildCleanBeatgrid(metaA);
+      const gridB = this._buildCleanBeatgrid(metaB);
+      const rateA = active.audio.playbackRate || 1.0;
+      const effectiveBpmA = (gridA.bpm || plan.bpmA || 134) * rateA;
+      const bpmB = gridB.bpm;
+
       let matchedRate = 1.0;
       let canBeatmatch = false;
-
-      if (plan.mode === "automix" && this.settings.beatmatch && bpmB) {
-        let ratio = bpmA / bpmB;
-        if (ratio > 1.8 && ratio < 2.2) ratio /= 2;
-        else if (ratio > 0.45 && ratio < 0.56) ratio *= 2;
-        if (ratio >= 0.91 && ratio <= 1.09) {
+      if (this.settings.beatmatch && bpmB) {
+        let ratio = effectiveBpmA / bpmB;
+        if (ratio > 1.8 && ratio < 2.2) ratio /= 2.0;
+        else if (ratio > 0.45 && ratio < 0.56) ratio *= 2.0;
+        if (ratio >= 0.90 && ratio <= 1.10) {
           matchedRate = ratio;
           canBeatmatch = true;
         }
       }
 
-      // If BPM gap is too large (>9%) to beatmatch cleanly, use a shorter Echo Out / Wash instead of clashing kicks!
-      const T =
-        plan.mode === "gapless"
-          ? 0.03
-          : plan.mode === "automix" && !canBeatmatch && bpmB
-            ? Math.min(durRem, Math.max(6, Math.min(11, plan.transitionSec)))
-            : Math.min(durRem, Math.max(4, plan.transitionSec));
+      // Keep Deck B 100% muted during silent pre-roll warmup & glide-lock
+      const nowPre = this.ctx.currentTime;
+      standby.xfadeGain.gain.cancelScheduledValues(nowPre);
+      standby.xfadeGain.gain.setValueAtTime(0.0001, nowPre);
 
-      try {
-        standby.audio.preservesPitch = true;
-        standby.audio.playbackRate = matchedRate;
-      } catch (_) {}
+      const applyRate = (r) => {
+        try {
+          // Use preservesPitch when shifting > 0.8% (~1 BPM) to protect Camelot Key; pure linear resample under 0.8%!
+          standby.audio.preservesPitch = Math.abs(r - 1.0) > 0.008;
+          standby.audio.defaultPlaybackRate = r;
+          standby.audio.playbackRate = r;
+        } catch (_) {}
+      };
+      applyRate(matchedRate);
 
-      const beginPlayback = () => {
-        if (!this.isTransitioning) return;
+      // Ensure Deck B is parked at its pre-roll cue if initial pre-seek didn't complete yet
+      if (!this.standbySeeked && this.standbyPreRollSec > 0.05) {
+        try {
+          standby.audio.currentTime = this.standbyPreRollSec;
+        } catch (_) {}
+      }
+
+      const pctDiff = (matchedRate - 1.0) * 100;
+      if (canBeatmatch && bpmB) {
+        this._emitTransitionStatus(
+          `🎛 Beat-Syncing Deck B (${bpmB.toFixed(1)} → ${effectiveBpmA.toFixed(1)} BPM, ${pctDiff >= 0 ? "+" : ""}${pctDiff.toFixed(1)}%)...`
+        );
+      } else {
+        this._emitTransitionStatus(`🎛 Preparing Smooth Blend → ${this.transitionNextLabel}`);
+      }
+
+      const openAudibleMix = (lockedErrMs = null) => {
+        if (sessionId !== this._syncSessionId) return;
+        this.isPreSyncing = false;
+        this.isTransitioning = true;
+
+        // Re-assert exact constant matchedRate right before faders open (prevents any Chrome rate reset!)
+        applyRate(matchedRate);
+
+        const durRem = Math.max(4, (active.audio.duration || 60) - active.audio.currentTime - 0.35);
+        const beatSec = 60.0 / effectiveBpmA;
+        // Snap transition duration cleanly to a multiple of 4 beats (bars)
+        const rawT =
+          !canBeatmatch && bpmB
+            ? Math.min(durRem, Math.max(7, Math.min(12, plan.transitionSec)))
+            : Math.min(durRem, Math.max(6, plan.transitionSec));
+        const barsCount = Math.max(2, Math.round(rawT / (beatSec * 4.0)));
+        const T = Math.min(durRem, Math.max(5.0, barsCount * beatSec * 4.0));
+
+        let style = this._pickAutomixStyle(active, standby, effectiveBpmA, bpmB, matchedRate);
+        if (!canBeatmatch && bpmB && (style === "bass_swap" || style === "drop_swap")) {
+          style = this.lastAutomixStyle === "echo_out" ? "wash" : "echo_out";
+          this.lastAutomixStyle = style;
+        }
+
+        const errTag = lockedErrMs !== null ? `, Δ${Math.round(Math.abs(lockedErrMs))}ms` : "";
+        const syncText =
+          !canBeatmatch && bpmB
+            ? `BPM Jump ${effectiveBpmA.toFixed(1)}→${bpmB.toFixed(1)} (Smooth Blend)`
+            : Math.abs(pctDiff) >= 0.1
+              ? `Beatlocked ${effectiveBpmA.toFixed(1)} BPM (${pctDiff > 0 ? "+" : ""}${pctDiff.toFixed(1)}%${errTag})`
+              : `Beatlocked ${effectiveBpmA.toFixed(1)} BPM${errTag ? ` (${errTag.slice(2)})` : ""}`;
+        const keyStr = metaB.camelot_key ? ` [${metaB.camelot_key}]` : "";
+
         const t0 = this.ctx.currentTime;
+        // Snap Bass-Swap midpoint cleanly to an exact 4-beat bar boundary!
+        const halfBars = Math.max(1, Math.round(barsCount / 2));
+        const swapSec = Math.min(T * 0.65, Math.max(T * 0.35, halfBars * beatSec * 4.0));
+        const swapTime = t0 + swapSec;
+        const swapDur = Math.max(0.75, Math.min(1.8, beatSec * 2.0)); // silky 2-beat bass crossfade!
+        const echoTime = Math.max(0.18, Math.min(1.1, beatSec * 0.75)); // 3/4-beat Pioneer DJM trance echo
 
-        if (plan.mode === "gapless") {
-          active.xfadeGain.gain.cancelScheduledValues(t0);
+        if (canBeatmatch && bpmB) {
+          this._startGentleDriftGuard(active, standby, gridA, gridB, matchedRate);
+        }
+
+        if (style === "echo_out") {
+          // === STYLE 2: SMOOTH PIONEER DJM 3/4-BEAT ECHO OUT ===
+          this.echoDelay.delayTime.cancelScheduledValues(t0);
+          this.echoDelay.delayTime.setValueAtTime(echoTime, t0);
+          this.echoFeedback.gain.cancelScheduledValues(t0);
+          this.echoFeedback.gain.setValueAtTime(0.50, t0);
+          this.echoFeedback.gain.linearRampToValueAtTime(0.48, t0 + T * 0.75);
+          this.echoFeedback.gain.linearRampToValueAtTime(0.0, t0 + T);
+
           standby.xfadeGain.gain.cancelScheduledValues(t0);
-          active.xfadeGain.gain.setValueAtTime(1.0, t0);
-          active.xfadeGain.gain.linearRampToValueAtTime(0.0, t0 + 0.025);
-          standby.xfadeGain.gain.setValueAtTime(0.0, t0);
-          standby.xfadeGain.gain.linearRampToValueAtTime(1.0, t0 + 0.025);
-          this._emitTransitionStatus("Gapless 0ms Handover");
-        } else if (plan.mode === "crossfade") {
+          standby.xfadeGain.gain.setValueCurveAtTime(FADE_IN_CURVE, t0, T * 0.78);
+          standby.lowCut.frequency.cancelScheduledValues(t0);
+          standby.lowCut.frequency.setValueAtTime(190, t0);
+          standby.lowCut.frequency.exponentialRampToValueAtTime(20, swapTime);
+
+          active.echoSend.gain.cancelScheduledValues(t0);
+          active.echoSend.gain.setValueAtTime(0.0, t0);
+          active.echoSend.gain.linearRampToValueAtTime(0.70, swapTime);
+          active.echoSend.gain.linearRampToValueAtTime(0.0, Math.min(t0 + T, swapTime + beatSec * 4.0));
+
+          active.hpf.frequency.cancelScheduledValues(t0);
+          active.hpf.frequency.setValueAtTime(20, t0);
+          active.hpf.frequency.exponentialRampToValueAtTime(1400, t0 + T * 0.88);
+
           active.xfadeGain.gain.cancelScheduledValues(t0);
+          active.xfadeGain.gain.setValueCurveAtTime(FADE_OUT_CURVE, t0, T * 0.82);
+
+          this._emitTransitionStatus(`🌊 Echo Out (3/4b DJM • ${syncText}) → ${this.transitionNextLabel}${keyStr}`);
+        } else if (style === "filter_blend") {
+          // === STYLE 3: SILKY DUAL FILTER BLEND (WARM LPF IN + HPF OUT) ===
           standby.xfadeGain.gain.cancelScheduledValues(t0);
-          active.xfadeGain.gain.setValueCurveAtTime(FADE_OUT_CURVE, t0, T);
           standby.xfadeGain.gain.setValueCurveAtTime(FADE_IN_CURVE, t0, T);
-          this._emitTransitionStatus(`Crossfade (${Math.round(T)}s) → ${this.transitionNextLabel}`);
+          standby.lpf.frequency.cancelScheduledValues(t0);
+          standby.lpf.frequency.setValueAtTime(520, t0);
+          standby.lpf.frequency.exponentialRampToValueAtTime(22000, t0 + T * 0.78);
+          standby.lowCut.frequency.cancelScheduledValues(t0);
+          standby.lowCut.frequency.setValueAtTime(190, t0);
+          standby.lowCut.frequency.exponentialRampToValueAtTime(20, swapTime);
+
+          active.midPeak.gain.cancelScheduledValues(t0);
+          active.midPeak.gain.setValueAtTime(0.0, t0);
+          active.midPeak.gain.linearRampToValueAtTime(-2.5, swapTime);
+          active.midPeak.gain.linearRampToValueAtTime(-4.0, t0 + T);
+
+          active.xfadeGain.gain.cancelScheduledValues(t0);
+          active.xfadeGain.gain.setValueCurveAtTime(FADE_OUT_CURVE, t0, T);
+          active.hpf.frequency.cancelScheduledValues(t0);
+          active.hpf.frequency.setValueAtTime(20, t0);
+          active.hpf.frequency.exponentialRampToValueAtTime(1900, t0 + T);
+
+          this._emitTransitionStatus(`🎚 Filter Blend (LPF In / HPF Out • ${syncText}) → ${this.transitionNextLabel}${keyStr}`);
+        } else if (style === "drop_swap") {
+          // === STYLE 4: PHRASE DROP-SWAP (CLEAN 1-BEAT HANDOVER + ECHO TAIL) ===
+          const cutDur = Math.max(0.32, beatSec * 0.85);
+          this.echoDelay.delayTime.cancelScheduledValues(t0);
+          this.echoDelay.delayTime.setValueAtTime(echoTime, t0);
+          this.echoFeedback.gain.cancelScheduledValues(t0);
+          this.echoFeedback.gain.setValueAtTime(0.48, t0);
+          this.echoFeedback.gain.linearRampToValueAtTime(0.42, swapTime + beatSec * 2);
+          this.echoFeedback.gain.linearRampToValueAtTime(0.0, t0 + T);
+
+          standby.xfadeGain.gain.cancelScheduledValues(t0);
+          standby.xfadeGain.gain.setValueAtTime(0.0001, t0);
+          standby.xfadeGain.gain.linearRampToValueAtTime(0.68, Math.max(t0 + 0.5, swapTime - cutDur));
+          standby.xfadeGain.gain.linearRampToValueAtTime(1.0, swapTime + cutDur * 0.5);
+
+          standby.lowCut.frequency.cancelScheduledValues(t0);
+          standby.lowCut.frequency.setValueAtTime(220, t0);
+          standby.lowCut.frequency.setValueAtTime(220, Math.max(t0 + 0.1, swapTime - cutDur * 0.5));
+          standby.lowCut.frequency.exponentialRampToValueAtTime(20, swapTime + cutDur * 0.5);
+
+          active.echoSend.gain.cancelScheduledValues(t0);
+          active.echoSend.gain.setValueAtTime(0.0, t0);
+          active.echoSend.gain.setValueAtTime(0.0, Math.max(t0 + 0.05, swapTime - beatSec * 2.0));
+          active.echoSend.gain.linearRampToValueAtTime(0.75, Math.max(t0 + 0.15, swapTime));
+          active.echoSend.gain.linearRampToValueAtTime(0.0, Math.min(t0 + T, swapTime + beatSec * 1.2));
+
+          active.xfadeGain.gain.cancelScheduledValues(t0);
+          active.xfadeGain.gain.setValueAtTime(1.0, t0);
+          active.xfadeGain.gain.linearRampToValueAtTime(0.88, Math.max(t0 + 0.2, swapTime - cutDur * 0.4));
+          active.xfadeGain.gain.linearRampToValueAtTime(0.0001, swapTime + cutDur * 0.6);
+
+          this._emitTransitionStatus(`⚡ Drop-Swap (${syncText} • Swap in ${Math.round(swapSec)}s) → ${this.transitionNextLabel}${keyStr}`);
+        } else if (style === "wash") {
+          // === STYLE 5: VELVETY BREAKDOWN WASH (STEREO HALL REVERB + EQUAL-POWER BLEND) ===
+          standby.xfadeGain.gain.cancelScheduledValues(t0);
+          standby.xfadeGain.gain.setValueCurveAtTime(FADE_IN_CURVE, t0, T * 0.92);
+          standby.lpf.frequency.cancelScheduledValues(t0);
+          standby.lpf.frequency.setValueAtTime(850, t0);
+          standby.lpf.frequency.exponentialRampToValueAtTime(22000, t0 + T * 0.72);
+          standby.lowCut.frequency.cancelScheduledValues(t0);
+          standby.lowCut.frequency.setValueAtTime(200, t0);
+          standby.lowCut.frequency.setValueAtTime(200, Math.max(t0 + 0.1, swapTime - swapDur * 0.5));
+          standby.lowCut.frequency.exponentialRampToValueAtTime(20, swapTime + swapDur * 0.5);
+
+          active.reverbSend.gain.cancelScheduledValues(t0);
+          active.reverbSend.gain.setValueAtTime(0.0, t0);
+          active.reverbSend.gain.linearRampToValueAtTime(0.68, swapTime);
+          active.reverbSend.gain.linearRampToValueAtTime(0.0, t0 + T * 0.95);
+
+          active.hpf.frequency.cancelScheduledValues(t0);
+          active.hpf.frequency.setValueAtTime(20, t0);
+          active.hpf.frequency.exponentialRampToValueAtTime(1900, t0 + T * 0.92);
+
+          active.xfadeGain.gain.cancelScheduledValues(t0);
+          active.xfadeGain.gain.setValueCurveAtTime(FADE_OUT_CURVE, t0, T * 0.88);
+
+          this._emitTransitionStatus(`✨ Breakdown Wash (Hall Reverb • ${syncText}) → ${this.transitionNextLabel}${keyStr}`);
         } else {
-          // --- MULTI-STYLE PIONEER CDJ/DJM TRANCE DJ AUTOMIX WITH CONTINUOUS PLL PHASE-LOCK ---
-          let style = this._pickAutomixStyle(active, standby, bpmA, bpmB, matchedRate);
-          if (!canBeatmatch && bpmB && (style === "bass_swap" || style === "drop_swap")) {
-            // Never overlay two un-beatmatchable kick drums! Switch cleanly to Echo Out / Breakdown Wash.
-            style = this.lastAutomixStyle === "echo_out" ? "wash" : "echo_out";
-            this.lastAutomixStyle = style;
-          }
+          // === STYLE 1: SILKY PIONEER DJM EQUAL-POWER BASS-SWAP ===
+          standby.xfadeGain.gain.cancelScheduledValues(t0);
+          standby.xfadeGain.gain.setValueCurveAtTime(FADE_IN_CURVE, t0, T);
 
-          const pctDiff = (matchedRate - 1.0) * 100;
-          const syncText = !canBeatmatch && bpmB
-            ? `BPM Jump ${bpmA.toFixed(1)}→${bpmB.toFixed(1)} (Echo/Wash)`
-            : Math.abs(pctDiff) >= 0.12
-              ? `PLL Sync ${bpmA.toFixed(1)} BPM (${pctDiff > 0 ? "+" : ""}${pctDiff.toFixed(1)}%)`
-              : `PLL Beatlocked ${bpmA.toFixed(1)} BPM`;
-          const keyStr = metaB.camelot_key ? ` [${metaB.camelot_key}]` : "";
+          standby.highShelf.gain.cancelScheduledValues(t0);
+          standby.highShelf.gain.setValueAtTime(-2.5, t0);
+          standby.highShelf.gain.linearRampToValueAtTime(0.0, t0 + T * 0.45);
 
-          // Keep Deck B muted for 180 ms while silent hard-snap wipes out browser play() startup latency!
-          const silentLockDelay = canBeatmatch ? 0.18 : 0.02;
-          const tIn = t0 + silentLockDelay;
-          const swapSec = T * 0.5;
-          const swapTime = t0 + swapSec;
-          const swapDur = Math.max(0.28, Math.min(0.95, beatSec * 1.1));
-          const echoTime = Math.max(0.16, Math.min(1.2, beatSec * 0.75)); // 3/4-beat Pioneer DJM trance echo
+          // Gentle mid-carve on Deck A during overlap keeps headroom flat (no limiter pumping!)
+          active.midPeak.gain.cancelScheduledValues(t0);
+          active.midPeak.gain.setValueAtTime(0.0, t0);
+          active.midPeak.gain.linearRampToValueAtTime(-2.5, swapTime);
+          active.midPeak.gain.linearRampToValueAtTime(-3.5, t0 + T);
 
-          if (canBeatmatch && bpmB) {
-            // 1) Silent hard-snap at 55ms (locks Beat 1 to <5ms BEFORE Deck B's fader rises!)
-            this._extraTimers.push(
-              setTimeout(() => this._silentHardSnapPhase(active, standby, bpmA, bpmB), 55)
-            );
-            // 2) Continuous Closed-Loop PI Phase-Lock across the ENTIRE transition (every 120ms)
-            this._extraTimers.push(
-              setTimeout(() => this._startContinuousPhaseLock(active, standby, bpmA, bpmB, matchedRate), 210)
-            );
-          }
+          active.xfadeGain.gain.cancelScheduledValues(t0);
+          active.xfadeGain.gain.setValueCurveAtTime(FADE_OUT_CURVE, t0, T);
 
-          if (style === "echo_out") {
-            // === STYLE 2: PIONEER DJM 3/4-BEAT ECHO OUT ===
-            this.echoDelay.delayTime.cancelScheduledValues(t0);
-            this.echoDelay.delayTime.setValueAtTime(echoTime, t0);
-            this.echoFeedback.gain.cancelScheduledValues(t0);
-            this.echoFeedback.gain.setValueAtTime(0.56, t0);
-            this.echoFeedback.gain.setValueAtTime(0.54, t0 + T * 0.72);
-            this.echoFeedback.gain.linearRampToValueAtTime(0.0, t0 + T);
+          if (this.settings.bassSwap) {
+            const swapStart = Math.max(t0 + 0.2, swapTime - swapDur * 0.5);
+            const swapEnd = Math.min(t0 + T - 0.1, swapTime + swapDur * 0.5);
 
-            standby.xfadeGain.gain.cancelScheduledValues(t0);
-            standby.xfadeGain.gain.setValueAtTime(0.0001, t0);
-            standby.xfadeGain.gain.setValueAtTime(0.0001, tIn);
-            standby.xfadeGain.gain.linearRampToValueAtTime(1.0, Math.max(tIn + 0.5, swapTime));
-            standby.lowCut.frequency.cancelScheduledValues(t0);
-            standby.lowCut.frequency.setValueAtTime(220, t0);
-            standby.lowCut.frequency.exponentialRampToValueAtTime(20, Math.max(tIn + 0.5, swapTime));
-
-            active.echoSend.gain.cancelScheduledValues(t0);
-            active.echoSend.gain.setValueAtTime(0.0, t0);
-            active.echoSend.gain.linearRampToValueAtTime(0.82, Math.max(t0 + 0.5, swapTime - beatSec));
-            active.echoSend.gain.setValueAtTime(0.82, swapTime);
-            active.echoSend.gain.linearRampToValueAtTime(0.0, swapTime + Math.min(2.2, beatSec * 3));
-
-            active.hpf.frequency.cancelScheduledValues(t0);
-            active.hpf.frequency.setValueAtTime(20, t0);
-            active.hpf.frequency.exponentialRampToValueAtTime(1850, swapTime + beatSec);
-
-            active.xfadeGain.gain.cancelScheduledValues(t0);
-            active.xfadeGain.gain.setValueAtTime(1.0, t0);
-            active.xfadeGain.gain.linearRampToValueAtTime(0.85, Math.max(t0 + 0.5, swapTime - beatSec));
-            active.xfadeGain.gain.linearRampToValueAtTime(0.0001, swapTime + beatSec * 0.5);
-
-            this._emitTransitionStatus(
-              `🌊 Echo Out (3/4b DJM Echo • ${syncText}) → ${this.transitionNextLabel}${keyStr}`
-            );
-          } else if (style === "filter_blend") {
-            // === STYLE 3: DUAL FILTER BLEND (LPF IN + HPF OUT) ===
-            standby.xfadeGain.gain.cancelScheduledValues(t0);
-            standby.xfadeGain.gain.setValueAtTime(0.0001, t0);
-            standby.xfadeGain.gain.setValueCurveAtTime(FADE_IN_CURVE, tIn, Math.max(1.0, T - silentLockDelay));
-            standby.lpf.frequency.cancelScheduledValues(t0);
-            standby.lpf.frequency.setValueAtTime(380, t0);
-            standby.lpf.frequency.exponentialRampToValueAtTime(22000, t0 + T * 0.85);
             standby.lowCut.frequency.cancelScheduledValues(t0);
             standby.lowCut.frequency.setValueAtTime(210, t0);
-            standby.lowCut.frequency.exponentialRampToValueAtTime(20, swapTime);
+            standby.lowCut.frequency.setValueAtTime(210, swapStart);
+            standby.lowCut.frequency.exponentialRampToValueAtTime(20, swapEnd);
 
-            active.xfadeGain.gain.cancelScheduledValues(t0);
-            active.xfadeGain.gain.setValueCurveAtTime(FADE_OUT_CURVE, t0, T);
+            standby.lowShelf.gain.cancelScheduledValues(t0);
+            standby.lowShelf.gain.setValueAtTime(-14.0, t0);
+            standby.lowShelf.gain.setValueAtTime(-14.0, swapStart);
+            standby.lowShelf.gain.linearRampToValueAtTime(0.0, swapEnd);
+
+            active.lowCut.frequency.cancelScheduledValues(t0);
+            active.lowCut.frequency.setValueAtTime(20, t0);
+            active.lowCut.frequency.setValueAtTime(20, swapStart);
+            active.lowCut.frequency.exponentialRampToValueAtTime(220, swapEnd);
+
+            active.lowShelf.gain.cancelScheduledValues(t0);
+            active.lowShelf.gain.setValueAtTime(0.0, t0);
+            active.lowShelf.gain.setValueAtTime(0.0, swapStart);
+            active.lowShelf.gain.linearRampToValueAtTime(-15.0, swapEnd);
+          }
+
+          if (this.settings.hpfSweep) {
             active.hpf.frequency.cancelScheduledValues(t0);
             active.hpf.frequency.setValueAtTime(20, t0);
-            active.hpf.frequency.exponentialRampToValueAtTime(3400, t0 + T);
+            active.hpf.frequency.setValueAtTime(20, swapTime);
+            active.hpf.frequency.exponentialRampToValueAtTime(1400, t0 + T);
+          }
 
-            this._emitTransitionStatus(
-              `🎚 Dual Filter Blend (LPF In / HPF Out • ${syncText}) → ${this.transitionNextLabel}${keyStr}`
-            );
-          } else if (style === "drop_swap") {
-            // === STYLE 4: PHRASE CUT / DROP-SWAP ===
-            const cutDur = Math.max(0.14, beatSec * 0.35);
-            this.echoDelay.delayTime.cancelScheduledValues(t0);
-            this.echoDelay.delayTime.setValueAtTime(echoTime, t0);
-            this.echoFeedback.gain.cancelScheduledValues(t0);
-            this.echoFeedback.gain.setValueAtTime(0.52, t0);
-            this.echoFeedback.gain.setValueAtTime(0.48, swapTime + beatSec * 2);
-            this.echoFeedback.gain.linearRampToValueAtTime(0.0, t0 + T);
-
-            standby.xfadeGain.gain.cancelScheduledValues(t0);
-            standby.xfadeGain.gain.setValueAtTime(0.0001, t0);
-            standby.xfadeGain.gain.setValueAtTime(0.0001, tIn);
-            standby.xfadeGain.gain.linearRampToValueAtTime(0.72, Math.max(tIn + 0.4, swapTime - cutDur));
-            standby.xfadeGain.gain.linearRampToValueAtTime(1.0, swapTime + cutDur * 0.5);
-
-            standby.lowCut.frequency.cancelScheduledValues(t0);
-            standby.lowCut.frequency.setValueAtTime(280, t0);
-            standby.lowCut.frequency.setValueAtTime(280, swapTime - cutDur * 0.4);
-            standby.lowCut.frequency.exponentialRampToValueAtTime(20, swapTime + cutDur * 0.5);
-
-            active.echoSend.gain.cancelScheduledValues(t0);
-            active.echoSend.gain.setValueAtTime(0.0, t0);
-            active.echoSend.gain.setValueAtTime(0.0, Math.max(t0, swapTime - beatSec * 1.2));
-            active.echoSend.gain.linearRampToValueAtTime(0.85, Math.max(t0 + 0.1, swapTime - 0.05));
-            active.echoSend.gain.linearRampToValueAtTime(0.0, swapTime + beatSec * 0.6);
-
-            active.xfadeGain.gain.cancelScheduledValues(t0);
-            active.xfadeGain.gain.setValueAtTime(1.0, t0);
-            active.xfadeGain.gain.setValueAtTime(1.0, swapTime - cutDur * 0.25);
-            active.xfadeGain.gain.linearRampToValueAtTime(0.0001, swapTime + cutDur * 0.5);
-
-            this._emitTransitionStatus(
-              `⚡ Drop-Swap Cue (${syncText} • Cut in ${Math.round(swapSec)}s) → ${this.transitionNextLabel}${keyStr}`
-            );
+          this._emitTransitionStatus(`🎛 Bass-Swap (${syncText} • Swap in ${Math.round(swapSec)}s) → ${this.transitionNextLabel}${keyStr}`);
+          if (this.settings.bassSwap) {
             this._extraTimers.push(
               setTimeout(() => {
-                if (!this.isTransitioning) return;
-                this._emitTransitionStatus(`⚡ DROP-SWAP! (Echo Tail) → ${this.transitionNextLabel}${keyStr}`);
+                if (!this.isTransitioning || sessionId !== this._syncSessionId) return;
+                this._emitTransitionStatus(`🔥 BASS-SWAP! (${syncText}) → ${this.transitionNextLabel}${keyStr}`);
               }, Math.max(100, Math.round(swapSec * 1000)))
             );
-          } else if (style === "wash") {
-            // === STYLE 5: BREAKDOWN WASH (STEREO REVERB + FILTER SWELL) ===
-            standby.xfadeGain.gain.cancelScheduledValues(t0);
-            standby.xfadeGain.gain.setValueAtTime(0.0001, t0);
-            standby.xfadeGain.gain.setValueAtTime(0.0001, tIn);
-            standby.xfadeGain.gain.linearRampToValueAtTime(0.92, Math.max(tIn + 0.5, swapTime));
-            standby.xfadeGain.gain.linearRampToValueAtTime(1.0, t0 + T * 0.85);
-            standby.lpf.frequency.cancelScheduledValues(t0);
-            standby.lpf.frequency.setValueAtTime(900, t0);
-            standby.lpf.frequency.exponentialRampToValueAtTime(22000, t0 + T * 0.78);
-            standby.lowCut.frequency.cancelScheduledValues(t0);
-            standby.lowCut.frequency.setValueAtTime(240, t0);
-            standby.lowCut.frequency.setValueAtTime(240, swapTime - swapDur * 0.4);
-            standby.lowCut.frequency.exponentialRampToValueAtTime(20, swapTime + swapDur * 0.6);
-
-            active.reverbSend.gain.cancelScheduledValues(t0);
-            active.reverbSend.gain.setValueAtTime(0.0, t0);
-            active.reverbSend.gain.linearRampToValueAtTime(0.78, swapTime);
-            active.reverbSend.gain.linearRampToValueAtTime(0.0, t0 + T * 0.92);
-
-            active.hpf.frequency.cancelScheduledValues(t0);
-            active.hpf.frequency.setValueAtTime(20, t0);
-            active.hpf.frequency.exponentialRampToValueAtTime(2600, t0 + T * 0.9);
-
-            active.xfadeGain.gain.cancelScheduledValues(t0);
-            active.xfadeGain.gain.setValueAtTime(1.0, t0);
-            active.xfadeGain.gain.linearRampToValueAtTime(0.0001, t0 + T * 0.82);
-
-            this._emitTransitionStatus(
-              `✨ Breakdown Wash (Hall Reverb + Filter • ${syncText}) → ${this.transitionNextLabel}${keyStr}`
-            );
-          } else {
-            // === STYLE 1: CLASSIC TRANCE DJ ISOLATOR BASS-SWAP ===
-            standby.xfadeGain.gain.cancelScheduledValues(t0);
-            standby.xfadeGain.gain.setValueAtTime(0.0001, t0);
-            standby.xfadeGain.gain.setValueAtTime(0.0001, tIn);
-            standby.xfadeGain.gain.linearRampToValueAtTime(0.88, Math.max(tIn + 0.5, t0 + T * 0.32));
-            standby.xfadeGain.gain.linearRampToValueAtTime(1.0, swapTime + swapDur * 0.4);
-
-            standby.highShelf.gain.cancelScheduledValues(t0);
-            standby.highShelf.gain.setValueAtTime(-3.5, t0);
-            standby.highShelf.gain.linearRampToValueAtTime(0.0, t0 + T * 0.38);
-
-            active.xfadeGain.gain.cancelScheduledValues(t0);
-            active.xfadeGain.gain.setValueAtTime(1.0, t0);
-            active.xfadeGain.gain.setValueAtTime(0.95, swapTime);
-            active.xfadeGain.gain.linearRampToValueAtTime(0.0001, t0 + T);
-
-            if (this.settings.bassSwap) {
-              standby.lowCut.frequency.cancelScheduledValues(t0);
-              standby.lowCut.frequency.setValueAtTime(260, t0);
-              standby.lowCut.frequency.setValueAtTime(260, swapTime - swapDur * 0.35);
-              standby.lowCut.frequency.exponentialRampToValueAtTime(20, swapTime + swapDur * 0.55);
-
-              standby.lowShelf.gain.cancelScheduledValues(t0);
-              standby.lowShelf.gain.setValueAtTime(-18.0, t0);
-              standby.lowShelf.gain.setValueAtTime(-18.0, swapTime - swapDur * 0.35);
-              standby.lowShelf.gain.linearRampToValueAtTime(0.0, swapTime + swapDur * 0.55);
-
-              active.lowCut.frequency.cancelScheduledValues(t0);
-              active.lowCut.frequency.setValueAtTime(20, t0);
-              active.lowCut.frequency.setValueAtTime(20, swapTime - swapDur * 0.35);
-              active.lowCut.frequency.exponentialRampToValueAtTime(270, swapTime + swapDur * 0.55);
-
-              active.lowShelf.gain.cancelScheduledValues(t0);
-              active.lowShelf.gain.setValueAtTime(0.0, t0);
-              active.lowShelf.gain.setValueAtTime(0.0, swapTime - swapDur * 0.35);
-              active.lowShelf.gain.linearRampToValueAtTime(-20.0, swapTime + swapDur * 0.55);
-            }
-
-            if (this.settings.hpfSweep) {
-              active.hpf.frequency.cancelScheduledValues(t0);
-              active.hpf.frequency.setValueAtTime(20, t0);
-              active.hpf.frequency.setValueAtTime(26, swapTime);
-              active.hpf.frequency.exponentialRampToValueAtTime(2400, t0 + T);
-            }
-
-            this._emitTransitionStatus(
-              `🎛 Mixing In (${syncText} • Bass-Swap in ${Math.round(swapSec)}s) → ${this.transitionNextLabel}${keyStr}`
-            );
-            if (this.settings.bassSwap) {
-              this._extraTimers.push(
-                setTimeout(() => {
-                  if (!this.isTransitioning) return;
-                  this._emitTransitionStatus(
-                    `🔥 BASS-SWAP!${this.settings.hpfSweep ? " • HPF Filter Sweep Out" : ""} → ${this.transitionNextLabel}${keyStr}`
-                  );
-                }, Math.max(100, Math.round(swapSec * 1000)))
-              );
-            }
           }
         }
 
-        // Complete handover once transition finishes
+        // Complete handover smoothly 120ms after curves settle (zero end-click!)
         this.transitionEndTimer = setTimeout(() => {
           const finalRate = matchedRate * (1.0 + (this._pllTrim || 0.0));
           this._finishTransition(active, standby, finalRate);
-        }, Math.max(40, Math.round(T * 1000)));
+        }, Math.max(60, Math.round((T + 0.12) * 1000)));
       };
 
-      // Only seek at launch if pre-seek didn't finish yet
-      if (!this.standbySeeked && this.standbyStartSec > 0.05) {
-        try {
-          standby.audio.currentTime = this.standbyStartSec;
-        } catch (_) {}
-      }
-      standby.audio.play().then(beginPlayback).catch(() => {
-        this.cancelActiveTransition();
-      });
+      // Launch Deck B MUTED, let Chrome's FLAC decoder + WSOLA warm up cleanly, then silently glide into 0ms lock!
+      standby.audio
+        .play()
+        .then(() => {
+          if (sessionId !== this._syncSessionId) return;
+          // Re-apply matchedRate right after play() resolves (fixes Chrome resetting playbackRate on start!)
+          applyRate(matchedRate);
+
+          if (!canBeatmatch || !bpmB || !gridA.beatSec || !gridB.beatSec) {
+            // Non-beatmatched smooth blend: wait 220ms for Chrome audio pipeline warmup, then fade in cleanly
+            this._extraTimers.push(setTimeout(() => openAudibleMix(null), 220));
+            return;
+          }
+
+          // Pass 1 (after 420ms warmup): measure averaged beat phase error & glide silently to 0.0ms!
+          this._extraTimers.push(
+            setTimeout(() => {
+              if (sessionId !== this._syncSessionId) return;
+              this._sampleBeatError(active, standby, gridA, gridB, true, sessionId, (errBeats) => {
+                if (sessionId !== this._syncSessionId) return;
+                const wallBeatSec = gridA.beatSec / rateA;
+                const errSec = errBeats * wallBeatSec;
+
+                if (Math.abs(errSec) <= 0.015) {
+                  // Already locked within ±15 ms! Open immediately on steady matchedRate!
+                  openAudibleMix(errSec * 1000);
+                  return;
+                }
+
+                // Silent tempo-glide closes the exact phase offset with ZERO HTTP FLAC seek!
+                const glideSec = Math.max(0.50, Math.min(1.10, Math.abs(errSec) * 3.8 + 0.35));
+                const catchupMult = Math.max(0.76, Math.min(1.28, 1.0 + errSec / glideSec));
+                try {
+                  standby.audio.playbackRate = Math.max(0.72, Math.min(1.38, matchedRate * catchupMult));
+                } catch (_) {}
+
+                this._extraTimers.push(
+                  setTimeout(() => {
+                    if (sessionId !== this._syncSessionId) return;
+                    // Return to exact constant matchedRate & let WSOLA settle 180ms before verification!
+                    applyRate(matchedRate);
+
+                    this._extraTimers.push(
+                      setTimeout(() => {
+                        if (sessionId !== this._syncSessionId) return;
+                        // Pass 2 verification: micro-polish if residual error > 18ms, else open faders!
+                        this._sampleBeatError(active, standby, gridA, gridB, false, sessionId, (err2) => {
+                          if (sessionId !== this._syncSessionId) return;
+                          const err2Sec = err2 * wallBeatSec;
+                          if (Math.abs(err2Sec) <= 0.018) {
+                            openAudibleMix(err2Sec * 1000);
+                            return;
+                          }
+                          const glide2Sec = 0.38;
+                          const mult2 = Math.max(0.84, Math.min(1.18, 1.0 + err2Sec / glide2Sec));
+                          try {
+                            standby.audio.playbackRate = Math.max(0.78, Math.min(1.32, matchedRate * mult2));
+                          } catch (_) {}
+                          this._extraTimers.push(
+                            setTimeout(() => {
+                              if (sessionId !== this._syncSessionId) return;
+                              applyRate(matchedRate);
+                              this._extraTimers.push(setTimeout(() => openAudibleMix(err2Sec * 250), 120));
+                            }, Math.round(glide2Sec * 1000))
+                          );
+                        });
+                      }, 180)
+                    );
+                  }, Math.round(glideSec * 1000))
+                );
+              });
+            }, 420)
+          );
+        })
+        .catch(() => {
+          this.cancelActiveTransition();
+        });
     }
 
     _finishTransition(oldActive, newActive, startedRate) {
       this._clearExtraTimers();
       oldActive.audio.pause();
       if (this.echoFeedback && this.ctx) {
+        // Gently decay any remaining echo tail over 350ms instead of abrupt chop!
         const now = this.ctx.currentTime;
         this.echoFeedback.gain.cancelScheduledValues(now);
-        this.echoFeedback.gain.setValueAtTime(0.0, now);
+        this.echoFeedback.gain.setTargetAtTime(0.0, now, 0.12);
       }
       this._resetDeckStrip(oldActive, 0.0);
-      this._resetDeckStrip(newActive, 1.0);
-      // Preserve matched rate briefly for smooth DJ pitch-ride recovery back to 1.000
-      if (Math.abs(startedRate - 1.0) > 0.002) {
-        newActive.audio.playbackRate = startedRate;
+
+      // Smoothly neutralize newActive's strip without any abrupt filter/gain click!
+      if (this.ctx) {
+        const now = this.ctx.currentTime;
+        for (const p of [newActive.lowShelf.gain, newActive.midPeak.gain, newActive.highShelf.gain]) {
+          p.cancelScheduledValues(now);
+          p.setTargetAtTime(0, now, 0.04);
+        }
+        newActive.lowCut.frequency.cancelScheduledValues(now);
+        newActive.lowCut.frequency.setTargetAtTime(20, now, 0.04);
+        newActive.hpf.frequency.cancelScheduledValues(now);
+        newActive.hpf.frequency.setTargetAtTime(20, now, 0.04);
+        if (newActive.lpf) {
+          newActive.lpf.frequency.cancelScheduledValues(now);
+          newActive.lpf.frequency.setTargetAtTime(22000, now, 0.04);
+        }
+        if (newActive.echoSend) {
+          newActive.echoSend.gain.cancelScheduledValues(now);
+          newActive.echoSend.gain.setTargetAtTime(0, now, 0.04);
+        }
+        if (newActive.reverbSend) {
+          newActive.reverbSend.gain.cancelScheduledValues(now);
+          newActive.reverbSend.gain.setTargetAtTime(0, now, 0.04);
+        }
+        newActive.xfadeGain.gain.cancelScheduledValues(now);
+        newActive.xfadeGain.gain.setTargetAtTime(1.0, now, 0.03);
+      }
+
+      // Ultra-gentle pitch-ride recovery back to 1.000 over ~12 seconds in tiny infrequent steps (zero WSOLA stutter!)
+      const rateDiff = Math.abs(startedRate - 1.0);
+      if (rateDiff > 0.0025) {
+        try {
+          newActive.audio.preservesPitch = rateDiff > 0.008;
+          newActive.audio.defaultPlaybackRate = startedRate;
+          newActive.audio.playbackRate = startedRate;
+        } catch (_) {}
         let step = 0;
-        const totalSteps = 30; // 6 seconds @ 200ms
+        const totalSteps = Math.max(6, Math.min(16, Math.round(rateDiff / 0.004)));
+        const stepMs = 850;
         this.pitchRecoveryTimer = setInterval(() => {
           step++;
           const frac = Math.min(1, step / totalSteps);
-          newActive.audio.playbackRate = startedRate + (1.0 - startedRate) * frac;
+          const nextR = startedRate + (1.0 - startedRate) * frac;
+          try {
+            if (step >= totalSteps) {
+              newActive.audio.defaultPlaybackRate = 1.0;
+              newActive.audio.playbackRate = 1.0;
+              newActive.audio.preservesPitch = true;
+            } else {
+              newActive.audio.defaultPlaybackRate = nextR;
+              newActive.audio.playbackRate = nextR;
+            }
+          } catch (_) {}
           if (step >= totalSteps) {
-            newActive.audio.playbackRate = 1.0;
             clearInterval(this.pitchRecoveryTimer);
             this.pitchRecoveryTimer = null;
           }
-        }, 200);
+        }, stepMs);
+      } else {
+        try {
+          newActive.audio.defaultPlaybackRate = 1.0;
+          newActive.audio.playbackRate = 1.0;
+          newActive.audio.preservesPitch = true;
+        } catch (_) {}
       }
 
       this.activeIdx = newActive.idx;
@@ -1361,10 +1582,12 @@
       const promotedMeta = this.standbyMeta;
 
       this.isTransitioning = false;
+      this.isPreSyncing = false;
       this.mixNowRequested = false;
       this.standbyReady = false;
       this.standbySeeked = false;
       this.standbyStartSec = 0.0;
+      this.standbyPreRollSec = 0.0;
       this.standbyQueueIndex = -1;
       this.standbyMeta = null;
       this._preloadRequestedForIdx = -1;
@@ -1423,12 +1646,11 @@
       }
     }
 
-    _isOnDownbeat(active, beatSec) {
-      const meta = active.meta || {};
-      const p = this._getLocalBeatPhase(active.audio.currentTime, meta, beatSec);
-      if (p.hasDownbeats) {
-        // Launch strictly on Beat 1 of the next 4/4 bar!
-        return p.barPhase < 0.035 || 1.0 - p.barPhase < 0.035;
+    _isOnDownbeat(active, plan) {
+      const gridA = (plan && plan.gridA) || this._buildCleanBeatgrid(active.meta || {});
+      const p = this._getBeatPhaseFromGrid(active.audio.currentTime, gridA);
+      if (p.hasDownbeats && gridA.beatsPerDb === 4) {
+        return p.barPhase < 0.04 || 1.0 - p.barPhase < 0.04;
       }
       return p.beatPhase < 0.08 || 1.0 - p.beatPhase < 0.08;
     }
@@ -1446,7 +1668,7 @@
       const plan = this._computeTriggerPoint(active);
       if (!plan) return;
 
-      if (!this.isTransitioning) {
+      if (!this.isTransitioning && !this.isPreSyncing) {
         this._maybePreloadNext(active, plan);
 
         if (this.standbyReady) {
@@ -1455,18 +1677,16 @@
           if (!deckReady) return;
 
           if (this.mixNowRequested) {
-            if (this._isOnDownbeat(active, plan.beatSec || 0.44)) {
+            // Launch silent pre-roll immediately on Mix Now (~1.4s silent lock -> buttery beatlocked mix!)
+            this._executeTransition(active, standby, plan);
+          } else if (plan.mode === "automix") {
+            // Start silent pre-roll ~2.2 seconds BEFORE triggerSec so Deck B is warmed up & beatlocked right on triggerSec!
+            const preLeadSec = Math.max(1.8, (plan.beatSec || 0.44) * 5.0);
+            if (active.audio.currentTime >= Math.max(2.0, plan.triggerSec - preLeadSec)) {
               this._executeTransition(active, standby, plan);
             }
           } else if (active.audio.currentTime >= plan.triggerSec) {
-            // In automix mode, snap launch to the exact downbeat/beat within 1 beat window so transitions never start mid-beat!
-            if (
-              plan.mode !== "automix" ||
-              this._isOnDownbeat(active, plan.beatSec || 0.44) ||
-              active.audio.currentTime >= plan.triggerSec + (plan.beatSec || 0.44)
-            ) {
-              this._executeTransition(active, standby, plan);
-            }
+            this._executeTransition(active, standby, plan);
           }
         }
       }
