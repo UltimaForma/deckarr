@@ -47,7 +47,7 @@ Whenever making code changes for a new version:
 1. **Version bump:** Update `__version__` in `app/__init__.py`.
 2. **Cache busting:** Update `?v=X.Y.Z` on `styles.css`, `audio_engine.js`, and `app.js` in `app/static/index.html` to match `__version__`.
 3. **Docs & Roadmap:** Update the version header (and feature summary when relevant) in `README.md`, and move completed items in `TODO.md` into a `## Afgerond in vX.Y.Z` section.
-4. **Verification:** Check syntax and balanced delimiters / references on modified JS and Python files before finishing (note: local dev machine may not have Python/Node installed, so double-check edits carefully).
+4. **Verification:** Run `node --check` on modified JS files (`app/static/audio_engine.js`, `app/static/app.js`) and `python -m py_compile` on modified Python files before finishing (check `%LOCALAPPDATA%\Programs\Python\Python314\python.exe` and `C:\Program Files\nodejs\node.exe` if not yet on `PATH`).
 5. **Deployment reminder:** Briefly note the standard update flow when a release is ready:
    - GitHub Desktop: **Commit → Push**
    - Server shell: `git pull` + `docker build -t deckarr:local ...`
