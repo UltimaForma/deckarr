@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -229,6 +229,82 @@ def serve_local_cover(
         raise HTTPException(status_code=403, detail="Access denied outside configured media folders")
 
     return FileResponse(str(target))
+
+
+def _extract_embedded_artwork(audio_path: Path) -> Optional[tuple[bytes, str]]:
+    """Extract embedded cover art bytes + mime type from FLAC, MP3/ID3, or MP4/M4A."""
+    ext = audio_path.suffix.lower()
+    try:
+        if ext == ".flac":
+            from mutagen.flac import FLAC
+
+            audio = FLAC(str(audio_path))
+            if audio.pictures:
+                pic = next((p for p in audio.pictures if p.type == 3), audio.pictures[0])
+                if pic and pic.data:
+                    return bytes(pic.data), pic.mime or "image/jpeg"
+        elif ext in {".mp3", ".aiff", ".aif"}:
+            from mutagen.id3 import ID3
+
+            tags = ID3(str(audio_path))
+            apics = tags.getall("APIC")
+            if apics:
+                pic = next((p for p in apics if p.type == 3), apics[0])
+                if pic and pic.data:
+                    return bytes(pic.data), pic.mime or "image/jpeg"
+        elif ext in {".m4a", ".mp4", ".aac"}:
+            from mutagen.mp4 import MP4, MP4Cover
+
+            audio = MP4(str(audio_path))
+            covr = audio.tags.get("covr") if audio.tags else None
+            if covr:
+                raw = bytes(covr[0])
+                fmt = getattr(covr[0], "imageformat", None)
+                mime = "image/png" if fmt == MP4Cover.FORMAT_PNG or raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+                return raw, mime
+    except Exception:
+        return None
+    return None
+
+
+@router.get("/audio/artwork")
+def serve_audio_artwork(
+    path: str = Query(..., description="Absolute path to audio file"),
+    db: Session = Depends(get_db),
+):
+    """Serve embedded track cover art or sibling folder cover.jpg for Media Session / lockscreen display."""
+    target = Path(path).resolve()
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Audio file not found")
+    if target.suffix.lower() not in AUDIO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported audio format")
+
+    if not any(root in target.parents or target == root for root in _allowed_media_roots(db)):
+        raise HTTPException(status_code=403, detail="Access denied outside configured media folders")
+
+    # 1. Fast check for embedded cover art inside the audio file itself (essential for Loose Tracks!)
+    embedded = _extract_embedded_artwork(target)
+    if embedded:
+        data, mime = embedded
+        return Response(
+            content=data,
+            media_type=mime,
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    # 2. Fallback to sibling album folder cover image (cover.jpg, folder.jpg, front.jpg, etc.)
+    folder = target.parent
+    for stem in ("cover", "folder", "front", "album", "artwork"):
+        for ext in (".jpg", ".jpeg", ".png", ".webp"):
+            candidate = folder / f"{stem}{ext}"
+            if candidate.exists() and candidate.is_file():
+                return FileResponse(str(candidate), headers={"Cache-Control": "public, max-age=86400"})
+
+    # 3. Clean fallback to Deckarr's high-res PNG app icon (Windows/Android Media Session prefers PNG over SVG)
+    fallback_icon = Path(__file__).resolve().parent.parent / "static" / "icon-512.png"
+    if fallback_icon.exists():
+        return FileResponse(str(fallback_icon), media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+    raise HTTPException(status_code=404, detail="Artwork not found")
 
 
 @router.get("/audio/analyze")

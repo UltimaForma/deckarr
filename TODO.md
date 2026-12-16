@@ -11,7 +11,20 @@
 ### 🎵 Bibliotheek, Export & Bediening
 - [ ] **"Start DJ Radio vanaf deze track" & Smart Crates:** Met 1 klik een harmonische DJ-set starten vanaf elk nummer + opgeslagen slimme filter-crates (BPM/Key/Jaar/FLAC/AI).
 - [ ] **Rekordbox XML & M3U8 Exporteren:** Alle berekende BPM, Camelot Keys, AI-downbeats en IN/OUT cuepoints exporteren naar `rekordbox.xml` / `.m3u8`.
-- [ ] **Media Session API:** Ondersteuning voor toetsenbord-mediatoetsen, Bluetooth-koptelefoon en Windows/telefoon lockscreen (met tracktitel & cover).
+
+### 💻 Windows Desktop Player (Hybride "Plex + Plexamp"-model)
+- [ ] **Fase 2 — Deckarr Desktop Player v1 (`desktop/`, Tauri + Rust):** Lichte native Windows-speler die verbindt met de TrueNAS Deckarr-server (bibliotheek, zoeken, TrackSense waveform & Auto-DJ) met een eigen native audio-engine: **WASAPI Shared & Exclusive** (bit-perfect naar DAC/Amp), 32-bit/64-bit float headroom + echte lookahead True-Peak limiter, pro-grade pitch-lock (zonder Chrome WSOLA-limieten) en systeemvak/mediatoetsen.
+- [ ] **Fase 3 — Uitklapbare Dual-Deck DJ-modus & Hardware:** Met 1 klik schakelen van luister-player naar volledige Dual-Deck DJ-weergave (stacked waveforms, EQ/faders), 4-kanaals **Master + Koptelefoon-Cue** routing, en **USB-MIDI** ondersteuning (met o.a. kant-en-klare mapping voor een Pioneer/AlphaTheta **DDJ-FLX4**).
+
+## Afgerond in v2.9.2
+- [x] **Zero-Clipping Master Audio Engine (`audio_engine.js`):**
+  - 4× oversampled zero-latency **True-Peak Soft-Clipper (`WaveShaperNode`)** met `-0.3 dBFS` ceiling (100% bit-transparant lineair onder `-1.4 dBFS`), die snelle kick-transients opvangt vóór de Windows audio-mixer (ook tijdens Direct Bypass en 2-deck overgangen).
+  - Snellere safety-limiter (`0.5 ms` attack, `-2.0 dB` threshold, `20:1`), `-1.2 dB` master mix-headroom tijdens DSP/Automix/Crossfade, gebalanceerde Echo/Reverb FX-returns, automatische EQ-boost preamp-bescherming, en EBU R128 `-1.0 dBTP` ReplayGain ceiling (+ veilige `-2.0` / `-3.5 dB` voorlopige trim op nog niet geanalyseerde tracks).
+- [x] **Media Session API & Track Artwork (`app.js`, `loose_tracks.py`):**
+  - Volledige ondersteuning voor toetsenbord-mediatoetsen, Bluetooth-koptelefoon en Windows/telefoon lockscreen (Play/Pause, Vorige/Volgende incl. Auto-DJ & CUE-chapters, Scrubben/Seek ±10s, live voortgangsbalk).
+  - Nieuw endpoint `/api/audio/artwork` leest automatisch embedded albumhoezen uit FLAC/MP3/M4A (ook bij Loose Tracks!) of `cover.jpg`/`folder.jpg` met PNG-fallback.
+- [x] **PWA Desktop-venster (`manifest.webmanifest`, `sw.js`, `icon-192.png`, `icon-512.png`, `main.py`, `index.html`):**
+  - Installeerbaar via Chrome/Edge als los Windows-venster met eigen Deckarr taakbalk-icoon, met een veilige pass-through service worker die `/api/` en streaming FLAC Range-requests nooit stoort.
 
 ## Afgerond in v2.9.1
 - [x] **Silent Pre-Roll Glide-Lock & Silky Pioneer DJM Transitions (`audio_engine.js`):**

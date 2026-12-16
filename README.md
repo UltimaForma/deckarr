@@ -1,4 +1,4 @@
-# Deckarr v2.9.1
+# Deckarr v2.9.2
 
 **Deckarr** is een standalone `*arr`-applicatie én Dual-Deck Trance DJ-player speciaal gebouwd voor **trance, techno & elektronische muziek**: Mix Series (**Mixed + Unmixed**), Compilaties, Artiesten-albums, **Loose Tracks**-curatie met Chromaprint duplicaat-detector, **AI TrackSense-structuur**, **Multi-Style DJ Automix** en **DJ Transition Brain**.
 
@@ -22,7 +22,7 @@
 - **Mix Series (Mixed + Unmixed), Compilations & Artists:** Officiële MusicBrainz Series-matching (`🎯 Match Series`), strikte spin-off filtering, pre-add edition preview, Lidarr-stijl **`📁 Link`** map-koppeling per release, per-disc DJ als `ALBUMARTIST`, en **`🧹 Sync & Clean Wanted`**.
 - **Loose Tracks & Duplicaat-Rapport (niet-destructief):** Chromaprint akoestische fingerprinting, AcoustID herkenning, Fake-FLAC transcode detectie, BPM + Camelot Key analyse & tagging, en bulk naam/tag-opschoning.
 - **Dual-Deck Audiophile & Trance DJ Player:**
-  - Direct Bypass, 0 ms Gapless (ook standaard voor Mixed albums zonder IN/OUT-cues), Crossfade, EBU R128 ReplayGain (`-14` / `-16 LUFS`), 10-Band EQ, Bauer Crossfeed & Limiter.
+  - Direct Bypass, 0 ms Gapless (ook standaard voor Mixed albums zonder IN/OUT-cues), Crossfade, EBU R128 ReplayGain (`-14` / `-16 LUFS`, `-1.0 dBTP` headroom), 10-Band EQ met auto-headroom, Bauer Crossfeed, 4× oversampled True-Peak Soft-Clipper (nul clipping), **Media Session API** (mediatoetsen + lockscreen cover) en **PWA Desktop-venster**.
   - **djay Pro-stijl TrackSense Wavebar** over de volledige breedte met secties (`Intro`, `Groove`, `Buildup`, `Drop`, `Break`, `Outro`), directe `[ IN` / `OUT ]` cue-knoppen, Serato/Rekordbox XML cue-import, en **multi-core CPU AI-analyse** in 3 modi (`⚡ Ultra-Fast Librosa`, `🧠 Deep AI harmonix-fold0`, `🧠 Deep AI Max harmonix-all`).
   - **Smooth Beatmatching & 6 DJ Automix Overgangsstijlen:** Silent Pre-Roll Glide-Lock beatmatching (met live beatmatch-telemetrie) en `🧠 Smart Auto`, `🎛 Bass-Swap`, `🌊 Echo Out (3/4b DJM)`, `🎚 Dual Filter Blend`, `⚡ Drop-Swap`, `✨ Breakdown Wash`.
   - **🎧 DJ Transition Brain:** Leert echte DJ-overgangen uit je eigen Mix-Series/`.cue`-sheets, handmatig geplakte tracklists (1001Tracklists / YouTube / SoundCloud) en optioneel Last.fm.

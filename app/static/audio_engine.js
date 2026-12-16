@@ -16,11 +16,11 @@
 
   const EQ_PRESETS = {
     flat: { name: "Flat (Reference)", preamp: 0, gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
-    trance: { name: "Trance Clarity", preamp: -1.5, gains: [2.5, 3.0, 1.5, 0, -0.5, 0.5, 1.5, 2.5, 3.0, 2.0] },
-    club: { name: "Club Sub-Bass", preamp: -2.5, gains: [4.5, 4.0, 2.0, 0.5, -1.0, 0, 1.0, 1.5, 2.0, 1.0] },
-    vinyl: { name: "Warm Vinyl", preamp: -1.0, gains: [1.5, 2.5, 2.0, 1.0, 0.5, 0, -0.5, -1.0, -1.5, -2.5] },
-    vocal: { name: "Vocal Lift", preamp: -1.5, gains: [0, 0.5, 0, -1.0, 1.0, 2.5, 3.0, 2.0, 1.0, 0.5] },
-    night: { name: "Late Night", preamp: -2.0, gains: [3.0, 2.0, 0, -1.5, -1.5, -0.5, 0.5, 1.5, 2.5, 2.0] },
+    trance: { name: "Trance Clarity", preamp: -3.0, gains: [2.5, 3.0, 1.5, 0, -0.5, 0.5, 1.5, 2.5, 3.0, 2.0] },
+    club: { name: "Club Sub-Bass", preamp: -4.5, gains: [4.5, 4.0, 2.0, 0.5, -1.0, 0, 1.0, 1.5, 2.0, 1.0] },
+    vinyl: { name: "Warm Vinyl", preamp: -2.5, gains: [1.5, 2.5, 2.0, 1.0, 0.5, 0, -0.5, -1.0, -1.5, -2.5] },
+    vocal: { name: "Vocal Lift", preamp: -2.5, gains: [0, 0.5, 0, -1.0, 1.0, 2.5, 3.0, 2.0, 1.0, 0.5] },
+    night: { name: "Late Night", preamp: -3.0, gains: [3.0, 2.0, 0, -1.5, -1.5, -0.5, 0.5, 1.5, 2.5, 2.0] },
   };
 
   const DEFAULT_SETTINGS = {
@@ -55,8 +55,34 @@
     return curve;
   }
 
+  /**
+   * Transparent True-Peak Soft-Clipper curve:
+   * - 100% linear (bit-transparent y = x) up to -1.4 dBFS (0.85)
+   * - Smooth hyperbolic tangent knee above 0.85 with an asymptotic ceiling at -0.3 dBFS (0.965)
+   * Guarantees zero digital clipping or Windows WASAPI mixer distortion on fast kick transients.
+   */
+  function makeSoftClipCurve(samples = 8192) {
+    const curve = new Float32Array(samples);
+    const knee = 0.85;
+    const ceiling = 0.965;
+    const head = ceiling - knee;
+    for (let i = 0; i < samples; i++) {
+      const x = (i * 2) / (samples - 1) - 1;
+      const ax = Math.abs(x);
+      if (ax <= knee) {
+        curve[i] = x;
+      } else {
+        const excess = (ax - knee) / head;
+        const shaped = knee + head * Math.tanh(excess);
+        curve[i] = x >= 0 ? shaped : -shaped;
+      }
+    }
+    return curve;
+  }
+
   const FADE_IN_CURVE = makeEqualPowerCurve(true, 64);
   const FADE_OUT_CURVE = makeEqualPowerCurve(false, 64);
+  const SOFT_CLIP_CURVE = makeSoftClipCurve(8192);
 
   function parseCamelot(code) {
     const m = /^(\d{1,2})([AB])$/i.exec((code || "").trim());
@@ -186,9 +212,9 @@
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       this.ctx = new AudioCtx();
 
-      // Master summing bus
+      // Master summing bus (-1.2 dB built-in headroom prevents summing clip during transitions/FX)
       this.masterBus = this.ctx.createGain();
-      this.masterBus.gain.value = 1.0;
+      this.masterBus.gain.value = dbToLinear(-1.2);
 
       // Shared Pioneer DJM Tempo-Synced Echo Send Bus (zero dry coloration when idle)
       this.echoIn = this.ctx.createGain();
@@ -204,7 +230,7 @@
       this.echoFeedback = this.ctx.createGain();
       this.echoFeedback.gain.value = 0.0;
       this.echoOut = this.ctx.createGain();
-      this.echoOut.gain.value = 0.75;
+      this.echoOut.gain.value = 0.58;
 
       this.echoIn.connect(this.echoDelay);
       this.echoDelay.connect(this.echoToneHP);
@@ -223,7 +249,7 @@
       this.reverbToneHP.type = "highpass";
       this.reverbToneHP.frequency.value = 280;
       this.reverbOut = this.ctx.createGain();
-      this.reverbOut.gain.value = 0.72;
+      this.reverbOut.gain.value = 0.56;
 
       this.reverbIn.connect(this.reverbConvolver);
       this.reverbConvolver.connect(this.reverbToneHP);
@@ -291,28 +317,34 @@
 
       this.cfMerger.connect(this.cfWetGain);
 
-      // Transparent Brickwall Limiter (prevents clipping when EQ boosts or during DJ crossfades)
+      // Transparent Safety Limiter (catches sustained transition/EQ peaks cleanly without pumping)
       this.limiter = this.ctx.createDynamicsCompressor();
-      this.limiter.threshold.value = -0.8;
-      this.limiter.knee.value = 3.0;
-      this.limiter.ratio.value = 12.0;
-      this.limiter.attack.value = 0.002;
-      this.limiter.release.value = 0.08;
+      this.limiter.threshold.value = -2.0;
+      this.limiter.knee.value = 4.0;
+      this.limiter.ratio.value = 20.0;
+      this.limiter.attack.value = 0.0005;
+      this.limiter.release.value = 0.07;
+
+      // Zero-latency 4x-oversampled True-Peak Soft-Clipper (-0.3 dBFS hard ceiling, 100% linear below -1.4 dBFS)
+      this.safetyClipper = this.ctx.createWaveShaper();
+      this.safetyClipper.curve = SOFT_CLIP_CURVE;
+      this.safetyClipper.oversample = "4x";
 
       this.dspOutGain = this.ctx.createGain();
       this.cfDryGain.connect(this.limiter);
       this.cfWetGain.connect(this.limiter);
       this.limiter.connect(this.dspOutGain);
 
-      // Master Volume & Live Spectrum Analyser
+      // Master Volume & Live Spectrum Analyser (both paths protected by the transparent True-Peak stage)
       this.masterVol = this.ctx.createGain();
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 256;
       this.analyser.smoothingTimeConstant = 0.82;
 
       this.masterBus.connect(this.directGain);
-      this.directGain.connect(this.masterVol);
-      this.dspOutGain.connect(this.masterVol);
+      this.directGain.connect(this.safetyClipper);
+      this.dspOutGain.connect(this.safetyClipper);
+      this.safetyClipper.connect(this.masterVol);
       this.masterVol.connect(this.analyser);
       this.analyser.connect(this.ctx.destination);
 
@@ -487,20 +519,26 @@
       deck.rgGain.gain.cancelScheduledValues(now);
 
       const isDirect = this.settings.mode === "direct" || this.settings.dspBypass;
-      if (isDirect || this.settings.replayGain === "off" || !meta) {
+      if (isDirect || this.settings.replayGain === "off") {
         deck.rgGain.gain.setTargetAtTime(1.0, now, 0.03);
         return;
       }
 
-      let db = typeof meta.replaygain_db === "number" ? meta.replaygain_db : 0.0;
-      if (this.settings.replayGain === "lufs16") {
-        db -= 2.0; // -16 LUFS audiophile headroom target
+      // If a track hasn't finished LUFS analysis yet, apply gentle safe headroom until exact RG arrives
+      let db;
+      if (!meta || typeof meta.replaygain_db !== "number") {
+        db = this.settings.replayGain === "lufs16" ? -3.5 : -2.0;
+      } else {
+        db = meta.replaygain_db;
+        if (this.settings.replayGain === "lufs16") {
+          db -= 2.0; // -16 LUFS audiophile headroom target
+        }
+        // EBU R128 True-Peak safety ceiling (-1.0 dBTP) so ReplayGain + filters never clip
+        if (typeof meta.true_peak_db === "number" && meta.true_peak_db + db > -1.0) {
+          db = -1.0 - meta.true_peak_db;
+        }
       }
-      // True-Peak safety ceiling (-0.5 dBFS) so ReplayGain never causes digital clipping
-      if (typeof meta.true_peak_db === "number" && meta.true_peak_db + db > -0.5) {
-        db = -0.5 - meta.true_peak_db;
-      }
-      db = Math.max(-12.0, Math.min(9.0, db));
+      db = Math.max(-14.0, Math.min(6.0, db));
       deck.rgGain.gain.setTargetAtTime(dbToLinear(db), now, 0.04);
     }
 
@@ -514,7 +552,16 @@
       this.directGain.gain.setTargetAtTime(bypass ? 1.0 : 0.0, now, 0.02);
       this.dspOutGain.gain.setTargetAtTime(bypass ? 0.0 : 1.0, now, 0.02);
 
-      this.dspPreamp.gain.setTargetAtTime(dbToLinear(this.settings.preampDb || 0), now, 0.02);
+      // Keep pure unity on single-deck Direct Bypass; give -1.2 dB headroom for DSP/Crossfade/Automix summing
+      const masterTrimDb = bypass && this.settings.mode === "direct" ? 0.0 : -1.2;
+      this.masterBus.gain.setTargetAtTime(dbToLinear(masterTrimDb), now, 0.03);
+
+      // Automatic EQ boost headroom guard: if user boosts EQ bands without pulling preamp down enough,
+      // trim preamp internally so the 10-band EQ never drives the limiter into audible distortion.
+      const maxEqBoost = Math.max(0, ...(this.settings.eqGains || []).map((g) => Number(g) || 0));
+      const userPreamp = Number(this.settings.preampDb) || 0;
+      const effectivePreamp = Math.min(userPreamp, -(maxEqBoost * 0.65));
+      this.dspPreamp.gain.setTargetAtTime(dbToLinear(effectivePreamp), now, 0.02);
       for (let i = 0; i < this.eqFilters.length; i++) {
         this.eqFilters[i].gain.setTargetAtTime(Number(this.settings.eqGains[i]) || 0, now, 0.02);
       }
