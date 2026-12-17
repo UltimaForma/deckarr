@@ -120,9 +120,11 @@
   <footer class="player-bar" id="player-bar">
     <div class="wave-row">
       <span class="time-label" id="time-cur">0:00</span>
-      <div class="waveform-wrap" id="waveform-wrap" title="Klik om direct te springen (0 ms) • Shift+Klik = IN cue • Alt+Klik = OUT cue">
-        <canvas id="waveform-canvas"></canvas>
+      <div class="waveform-outer">
         <div class="wave-tooltip hidden" id="wave-tooltip">0:00</div>
+        <div class="waveform-wrap" id="waveform-wrap">
+          <canvas id="waveform-canvas"></canvas>
+        </div>
       </div>
       <span class="time-label" id="time-tot">0:00</span>
     </div>

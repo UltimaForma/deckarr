@@ -578,17 +578,39 @@
     qPos.textContent = appState.queue.length > 1 ? `${appState.queueIndex + 1} / ${appState.queue.length}` : "";
   }
 
-  // === Waveform Canvas (TrackSense AI Sections + Cue Markers + Instant Native Seek) ===
-  const SEG_COLORS = {
-    intro: "rgba(56, 189, 248, 0.22)",
-    groove: "rgba(99, 102, 241, 0.18)",
-    buildup: "rgba(251, 191, 36, 0.22)",
-    drop: "rgba(244, 63, 94, 0.22)",
-    chorus: "rgba(244, 63, 94, 0.22)",
-    break: "rgba(52, 211, 153, 0.20)",
-    breakdown: "rgba(52, 211, 153, 0.20)",
-    outro: "rgba(168, 85, 247, 0.22)",
+  // === Waveform Canvas (TrueNAS djay Pro TrackSense Palette, Labels, White Bass/Downbeat Grid & Cue Flags) ===
+  const SEG_PALETTE = {
+    intro:     { label: "Intro",   wave: "#0ea5e9", bright: "#38bdf8", bg: "rgba(14, 165, 233, 0.14)", hdr: "rgba(14, 165, 233, 0.26)", activeHdr: "rgba(14, 165, 233, 0.80)", text: "#7dd3fc" },
+    outro:     { label: "Outro",   wave: "#0284c7", bright: "#38bdf8", bg: "rgba(2, 132, 199, 0.15)",  hdr: "rgba(2, 132, 199, 0.27)",  activeHdr: "rgba(2, 132, 199, 0.80)",  text: "#7dd3fc" },
+    verse:     { label: "Groove",  wave: "#0d9488", bright: "#2dd4bf", bg: "rgba(13, 148, 136, 0.14)", hdr: "rgba(13, 148, 136, 0.26)", activeHdr: "rgba(13, 148, 136, 0.80)", text: "#5eead4" },
+    groove:    { label: "Groove",  wave: "#0d9488", bright: "#2dd4bf", bg: "rgba(13, 148, 136, 0.14)", hdr: "rgba(13, 148, 136, 0.26)", activeHdr: "rgba(13, 148, 136, 0.80)", text: "#5eead4" },
+    chorus:    { label: "Drop",    wave: "#7c3aed", bright: "#a78bfa", bg: "rgba(124, 58, 237, 0.17)", hdr: "rgba(124, 58, 237, 0.30)", activeHdr: "rgba(124, 58, 237, 0.85)", text: "#c4b5fd" },
+    inst:      { label: "Drop",    wave: "#7c3aed", bright: "#a78bfa", bg: "rgba(124, 58, 237, 0.16)", hdr: "rgba(124, 58, 237, 0.28)", activeHdr: "rgba(124, 58, 237, 0.82)", text: "#c4b5fd" },
+    drop:      { label: "Drop",    wave: "#7c3aed", bright: "#a78bfa", bg: "rgba(124, 58, 237, 0.17)", hdr: "rgba(124, 58, 237, 0.30)", activeHdr: "rgba(124, 58, 237, 0.85)", text: "#c4b5fd" },
+    bridge:    { label: "Buildup", wave: "#d97706", bright: "#fbbf24", bg: "rgba(217, 119, 6, 0.16)",  hdr: "rgba(217, 119, 6, 0.30)",  activeHdr: "rgba(217, 119, 6, 0.84)",  text: "#fcd34d" },
+    solo:      { label: "Buildup", wave: "#ea580c", bright: "#fb923c", bg: "rgba(234, 88, 12, 0.16)",  hdr: "rgba(234, 88, 12, 0.30)",  activeHdr: "rgba(234, 88, 12, 0.84)",  text: "#fdba74" },
+    buildup:   { label: "Buildup", wave: "#d97706", bright: "#fbbf24", bg: "rgba(217, 119, 6, 0.16)",  hdr: "rgba(217, 119, 6, 0.30)",  activeHdr: "rgba(217, 119, 6, 0.84)",  text: "#fcd34d" },
+    break:     { label: "Break",   wave: "#64748b", bright: "#cbd5e1", bg: "rgba(100, 116, 139, 0.14)", hdr: "rgba(100, 116, 139, 0.26)", activeHdr: "rgba(100, 116, 139, 0.78)", text: "#e2e8f0" },
+    breakdown: { label: "Break",   wave: "#64748b", bright: "#cbd5e1", bg: "rgba(100, 116, 139, 0.14)", hdr: "rgba(100, 116, 139, 0.26)", activeHdr: "rgba(100, 116, 139, 0.78)", text: "#e2e8f0" },
   };
+
+  function getBassGridDownbeats(ana, dur) {
+    if (!ana || !(dur > 0)) return [];
+    if (Array.isArray(ana.downbeats) && ana.downbeats.length >= 4) {
+      return ana.downbeats.filter((t) => typeof t === "number" && t >= 0 && t <= dur);
+    }
+    const bpm = Number(ana.bpm);
+    if (bpm >= 65 && bpm <= 200) {
+      const barSec = 240.0 / bpm;
+      const off = Number(ana.beat_offset_sec) || 0;
+      const out = [];
+      for (let t = off; t < dur; t += barSec) {
+        if (t >= 0) out.push(t);
+      }
+      return out;
+    }
+    return [];
+  }
 
   function drawWaveform() {
     const canvas = document.getElementById("waveform-canvas");
@@ -610,9 +632,10 @@
     ctx.clearRect(0, 0, w, h);
 
     const cs = getComputedStyle(document.documentElement);
+    const waveBg = cs.getPropertyValue("--wave-bg").trim() || "rgba(11, 15, 23, 0.6)";
     const accent = cs.getPropertyValue("--accent").trim() || "#00d4ff";
     const accent2 = cs.getPropertyValue("--accent-2").trim() || "#3b82f6";
-    const unplayed = cs.getPropertyValue("--wave-unplayed").trim() || "rgba(255,255,255,0.4)";
+    const unplayed = cs.getPropertyValue("--wave-unplayed").trim() || "rgba(232, 241, 255, 0.45)";
 
     const snap = appState.engineSnap;
     const dur = snap && snap.duration_sec > 0 ? snap.duration_sec : 0;
@@ -620,64 +643,180 @@
     const progress = dur > 0 ? Math.max(0, Math.min(1, pos / dur)) : 0;
     const ana = appState.activeAnalysis;
 
-    // Draw AI structural segments strip
-    if (ana && Array.isArray(ana.segments) && dur > 0) {
-      for (const seg of ana.segments) {
-        const lbl = (seg.label || "").toLowerCase();
-        const col = SEG_COLORS[lbl];
-        if (!col) continue;
-        const x1 = Math.max(0, (seg.start / dur) * w);
-        const x2 = Math.min(w, (seg.end / dur) * w);
-        if (x2 > x1) {
-          ctx.fillStyle = col;
-          ctx.fillRect(x1, 0, x2 - x1, h);
-        }
+    const rawSegs = ana && Array.isArray(ana.segments) ? ana.segments : [];
+    const segs = dur > 0 ? rawSegs.filter((s) => s && s.end > s.start && SEG_PALETTE[(s.label || "").toLowerCase()]) : [];
+    const hasTrackSense = segs.length > 0;
+
+    // Deep dark studio lane behind TrackSense waveforms so Drop / Break / Buildup colors pop sharply
+    ctx.fillStyle = hasTrackSense ? "#0b0f17" : waveBg;
+    ctx.fillRect(0, 0, w, h);
+
+    const headerH = hasTrackSense ? 18 : 0;
+    const waveTop = headerH;
+    const waveH = h - headerH;
+    const midY = waveTop + waveH * 0.5;
+    const maxHalfH = waveH * 0.5 - 3;
+
+    // 1. TrackSense tinted section lanes & header strip
+    let activeSeg = null;
+    if (hasTrackSense) {
+      for (const seg of segs) {
+        const pal = SEG_PALETTE[(seg.label || "").toLowerCase()];
+        const sx = (seg.start / dur) * w;
+        const ex = (seg.end / dur) * w;
+        const sw = Math.max(1, ex - sx);
+        const isAct = pos >= seg.start && pos < seg.end;
+        if (isAct) activeSeg = seg;
+
+        ctx.fillStyle = pal.bg;
+        ctx.fillRect(sx, waveTop, sw, waveH);
+
+        ctx.fillStyle = isAct ? pal.activeHdr : pal.hdr;
+        ctx.fillRect(sx, 0, sw, headerH);
+
+        ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
+        ctx.fillRect(sx, 0, 1, h);
       }
+      ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
+      ctx.fillRect(0, headerH - 0.5, w, 1);
     }
 
-    // Draw peaks
-    const peaks = (ana && Array.isArray(ana.peaks) && ana.peaks.length) ? ana.peaks : makePlaceholderWave(240);
-    const barCount = Math.min(peaks.length, Math.max(80, Math.floor(w / 2.2)));
-    const barW = w / barCount;
+    // 2. High-res TrackSense waveform bars with glowing inner core
+    const peaks = (ana && Array.isArray(ana.peaks) && ana.peaks.length) ? ana.peaks : makePlaceholderWave(640);
+    const barCount = peaks.length;
+    const step = w / barCount;
+    const barW = Math.max(0.9, step - 0.25);
+
     const playedGrad = ctx.createLinearGradient(0, 0, w, 0);
     playedGrad.addColorStop(0, accent);
     playedGrad.addColorStop(1, accent2);
 
+    let segCursor = 0;
     for (let i = 0; i < barCount; i++) {
-      const pIdx = Math.floor((i / barCount) * peaks.length);
-      const v = Math.max(0.06, Math.min(1.0, Number(peaks[pIdx]) || 0.1));
-      const bh = v * (h - 8);
-      const x = i * barW;
-      const y = (h - bh) * 0.5;
-      ctx.fillStyle = (i / barCount) <= progress ? playedGrad : unplayed;
-      ctx.fillRect(x, y, Math.max(1, barW - 0.8), bh);
+      const ratio = (i + 0.5) / barCount;
+      const amp = Math.max(0.05, Math.min(1.0, Number(peaks[i]) || 0.08));
+      const x = i * step;
+      const halfH = Math.max(1.4, amp * maxHalfH);
+      const isPlayed = ratio <= progress;
+      const isHoverPreview =
+        appState.hoverRatio !== null &&
+        ((ratio <= appState.hoverRatio && ratio > progress) ||
+          (ratio >= appState.hoverRatio && ratio < progress));
+
+      if (hasTrackSense) {
+        const barSec = ratio * dur;
+        while (segCursor < segs.length - 1 && segs[segCursor].end < barSec) segCursor++;
+        const curS = segs[segCursor];
+        const pal = curS && barSec >= curS.start && barSec <= curS.end ? SEG_PALETTE[(curS.label || "").toLowerCase()] : null;
+        if (pal) {
+          ctx.fillStyle = isPlayed || isHoverPreview ? pal.bright : pal.wave;
+          ctx.globalAlpha = isPlayed ? 0.98 : isHoverPreview ? 0.88 : 0.76;
+          ctx.fillRect(x, midY - halfH, barW, halfH * 2);
+
+          // Glowing inner core (djay Pro / Serato style)
+          ctx.fillStyle = "#ffffff";
+          ctx.globalAlpha = isPlayed ? 0.28 : 0.13;
+          ctx.fillRect(x, midY - halfH * 0.34, barW, halfH * 0.68);
+          ctx.globalAlpha = 1.0;
+          continue;
+        }
+      }
+
+      if (isPlayed) {
+        ctx.fillStyle = playedGrad;
+      } else if (isHoverPreview) {
+        ctx.fillStyle = accent;
+        ctx.globalAlpha = 0.65;
+      } else {
+        ctx.fillStyle = unplayed;
+      }
+      ctx.fillRect(x, midY - halfH, barW, halfH * 2);
+      ctx.globalAlpha = 1.0;
     }
 
-    // Draw IN / OUT cue markers (hidden on Mixed albums!)
+    // 3. White vertical bass / Bar-1 downbeat lines drawn cleanly over the waveform (crisp even inside full Drops)
+    const bassDbs = getBassGridDownbeats(ana, dur);
+    if (bassDbs.length >= 2 && dur > 0) {
+      const pxPerBar = (w / dur) * ((bassDbs[bassDbs.length - 1] - bassDbs[0]) / Math.max(1, bassDbs.length - 1));
+      const drawEveryBar = pxPerBar >= 5.5;
+      for (let i = 0; i < bassDbs.length; i++) {
+        const isPhrase = i % 4 === 0;
+        if (!isPhrase && !drawEveryBar) continue;
+        const bx = (bassDbs[i] / dur) * w;
+        if (bx <= 1 || bx >= w - 1) continue;
+        ctx.fillStyle = isPhrase ? "rgba(255, 255, 255, 0.55)" : "rgba(255, 255, 255, 0.22)";
+        ctx.fillRect(Math.round(bx) - 0.5, waveTop, isPhrase ? 1.15 : 0.85, waveH);
+      }
+    }
+
+    // 4. TrackSense section labels ("» Intro", "» Groove", "» Buildup", "» Drop • 6b", "» Break", "» Outro") + Active Frame
+    if (hasTrackSense) {
+      ctx.font = "600 10.5px 'Segoe UI', system-ui, sans-serif";
+      for (const seg of segs) {
+        const pal = SEG_PALETTE[(seg.label || "").toLowerCase()];
+        const sx = (seg.start / dur) * w;
+        const ex = (seg.end / dur) * w;
+        const sw = ex - sx;
+        const isAct = seg === activeSeg;
+
+        if (isAct && sw > 4) {
+          ctx.strokeStyle = pal.bright;
+          ctx.lineWidth = 1.3;
+          ctx.strokeRect(sx + 0.5, 0.5, Math.max(1, sw - 1), h - 1);
+        }
+
+        if (sw >= 28) {
+          let lbl = `» ${pal.label}`;
+          if (isAct && bassDbs.length >= 4) {
+            const barsLeft = bassDbs.filter((d) => d > pos && d <= seg.end + 0.15).length;
+            if (barsLeft > 0 && sw >= 68) lbl += ` • ${barsLeft}b`;
+          }
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(sx + 2, 0, Math.max(0, sw - 4), headerH);
+          ctx.clip();
+          ctx.fillStyle = isAct ? "#ffffff" : pal.text;
+          ctx.fillText(lbl, sx + 4, 13);
+          ctx.restore();
+        }
+      }
+    }
+
+    // 5. DJ Mix-IN (green flag) and Mix-OUT (pink flag) cue markers (hidden on Mixed albums)
     if (ana && !ana.is_mixed_album && dur > 0) {
-      if (typeof ana.mix_in_sec === "number" && ana.mix_in_sec > 0.5) {
-        const cx = (ana.mix_in_sec / dur) * w;
-        ctx.fillStyle = "#34d399";
-        ctx.fillRect(cx - 1, 0, 2, h);
+      ctx.font = "bold 9px 'Segoe UI', system-ui, sans-serif";
+      const flagY = hasTrackSense ? headerH + 3 : 4;
+      if (typeof ana.mix_in_sec === "number" && ana.mix_in_sec > 0.2) {
+        const ix = Math.max(1, (ana.mix_in_sec / dur) * w);
+        ctx.fillStyle = "rgba(52, 211, 153, 0.95)";
+        ctx.fillRect(ix - 0.75, waveTop, 1.5, waveH);
+        ctx.fillRect(ix, flagY, 17, 12);
+        ctx.fillStyle = "#04120c";
+        ctx.fillText("IN", ix + 3, flagY + 9);
       }
-      if (typeof ana.mix_out_sec === "number" && ana.mix_out_sec > 1.0 && ana.mix_out_sec < dur) {
-        const cx = (ana.mix_out_sec / dur) * w;
-        ctx.fillStyle = "#f87171";
-        ctx.fillRect(cx - 1, 0, 2, h);
+      if (typeof ana.mix_out_sec === "number" && ana.mix_out_sec > 10 && ana.mix_out_sec < dur) {
+        const ox = (ana.mix_out_sec / dur) * w;
+        ctx.fillStyle = "rgba(244, 114, 182, 0.95)";
+        ctx.fillRect(ox - 0.75, waveTop, 1.5, waveH);
+        const bx = Math.max(0, ox - 25);
+        ctx.fillRect(bx, flagY, 25, 12);
+        ctx.fillStyle = "#190612";
+        ctx.fillText("OUT", bx + 2.5, flagY + 9);
       }
     }
 
-    // Playhead
+    // 6. Crisp playhead line
     if (dur > 0) {
       const px = progress * w;
       ctx.fillStyle = "#ffffff";
-      ctx.fillRect(px - 1, 0, 2, h);
+      ctx.fillRect(px - 0.85, 0, 1.7, h);
     }
 
-    // Hover line
+    // 7. Subtle hover cursor line (never blocks the waveform)
     if (appState.hoverRatio !== null) {
-      ctx.fillStyle = "rgba(255,255,255,0.55)";
-      ctx.fillRect(appState.hoverRatio * w, 0, 1, h);
+      const hx = appState.hoverRatio * w;
+      ctx.fillStyle = "rgba(34, 211, 238, 0.85)";
+      ctx.fillRect(hx - 0.5, 0, 1, h);
     }
   }
 
@@ -1478,8 +1617,16 @@
       appState.hoverRatio = ratio;
       const dur = appState.engineSnap?.duration_sec || 0;
       if (dur > 0) {
-        tip.textContent = formatTime(ratio * dur);
-        tip.style.left = `${Math.max(5, Math.min(95, ratio * 100))}%`;
+        const hoverSec = ratio * dur;
+        let label = formatTime(hoverSec);
+        const ana = appState.activeAnalysis;
+        if (ana && Array.isArray(ana.segments)) {
+          const seg = ana.segments.find((s) => s && hoverSec >= s.start && hoverSec <= s.end);
+          const pal = seg ? SEG_PALETTE[(seg.label || "").toLowerCase()] : null;
+          if (pal) label += ` • ${pal.label}`;
+        }
+        tip.textContent = label;
+        tip.style.left = `${Math.max(4, Math.min(96, ratio * 100))}%`;
         tip.classList.remove("hidden");
       }
       drawWaveform();
