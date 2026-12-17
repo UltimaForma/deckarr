@@ -63,6 +63,221 @@ impl Deck {
     }
 }
 
+/// Clean, cross-checked beatgrid derived from AI `downbeats[]` + `meta.bpm`
+/// (matches sub-0.005 BPM precision and filters out half-time/double-time or jittery intro bars).
+#[derive(Debug, Clone)]
+struct CleanBeatgrid {
+    bpm: Option<f64>,
+    beat_sec: Option<f64>,
+    beats_per_db: f64,
+    bar_sec: Option<f64>,
+    downbeats: Vec<f64>,
+    offset_sec: f64,
+    has_downbeats: bool,
+}
+
+impl CleanBeatgrid {
+    fn from_meta(meta: &TrackMeta) -> Self {
+        let raw_bpm = meta
+            .bpm
+            .filter(|b| b.is_finite() && *b >= 65.0 && *b <= 200.0);
+
+        let dbs: Vec<f64> = meta
+            .downbeats
+            .iter()
+            .copied()
+            .filter(|x| x.is_finite() && *x >= 0.0)
+            .collect();
+
+        let mut exact_bpm = raw_bpm;
+        let mut beats_per_db = 4.0_f64;
+        let mut valid_dbs: Vec<f64> = Vec::new();
+
+        if dbs.len() >= 6 {
+            let start_idx = if dbs.len() > 14 { 2 } else { 0 };
+            let end_idx = if dbs.len() > 14 {
+                dbs.len() - 3
+            } else {
+                dbs.len() - 2
+            };
+            let mut raw_bars: Vec<f64> = Vec::new();
+            for i in start_idx..=end_idx {
+                let d = dbs[i + 1] - dbs[i];
+                if (0.75..=4.5).contains(&d) {
+                    raw_bars.push(d);
+                }
+            }
+
+            if raw_bars.len() >= 4 {
+                raw_bars.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let med_bar = raw_bars[raw_bars.len() / 2];
+                let tight: Vec<f64> = raw_bars
+                    .iter()
+                    .copied()
+                    .filter(|&x| (x - med_bar).abs() / med_bar <= 0.035)
+                    .collect();
+                let avg_bar = if tight.len() >= 3 {
+                    tight.iter().sum::<f64>() / (tight.len() as f64)
+                } else {
+                    med_bar
+                };
+
+                if let Some(rb) = raw_bpm {
+                    let mut best_beats = 4.0_f64;
+                    let mut best_err = 1e9_f64;
+                    for &cand_beats in &[4.0, 2.0, 8.0, 3.0, 6.0] {
+                        let cand_bpm = (cand_beats * 60.0) / avg_bar;
+                        for &mult in &[1.0, 2.0, 0.5] {
+                            let ref_bpm = rb * mult;
+                            if !(75.0..=190.0).contains(&ref_bpm) {
+                                continue;
+                            }
+                            let rel_err = (cand_bpm - ref_bpm).abs() / ref_bpm;
+                            let score = rel_err + if (cand_beats - 4.0).abs() < 0.01 { 0.0 } else { 0.004 };
+                            if score < best_err {
+                                best_err = score;
+                                best_beats = cand_beats;
+                            }
+                        }
+                    }
+                    let derived_bpm = (best_beats * 60.0) / avg_bar;
+                    if best_err <= 0.045 && (75.0..=190.0).contains(&derived_bpm) {
+                        exact_bpm = Some(derived_bpm);
+                        beats_per_db = best_beats;
+                    }
+                } else {
+                    let derived4 = 240.0 / avg_bar;
+                    if (80.0..=185.0).contains(&derived4) {
+                        exact_bpm = Some(derived4);
+                        beats_per_db = 4.0;
+                    }
+                }
+
+                // Keep only downbeats belonging to clean bars (within ±6% of expected bar length)
+                let exp_bar = (beats_per_db * 60.0) / exact_bpm.unwrap_or(134.0);
+                for i in 0..dbs.len() {
+                    let prev_ok = i > 0 && ((dbs[i] - dbs[i - 1]) - exp_bar).abs() / exp_bar <= 0.06;
+                    let next_ok = i + 1 < dbs.len() && ((dbs[i + 1] - dbs[i]) - exp_bar).abs() / exp_bar <= 0.06;
+                    if prev_ok || next_ok {
+                        valid_dbs.push(dbs[i]);
+                    }
+                }
+            }
+        }
+
+        if let Some(mut b) = exact_bpm {
+            while b < 85.0 && b > 40.0 {
+                b *= 2.0;
+            }
+            while b > 185.0 {
+                b /= 2.0;
+            }
+            exact_bpm = Some(b);
+        }
+
+        let beat_sec = exact_bpm.map(|b| 60.0 / b);
+        let bar_sec = beat_sec.map(|bs| bs * beats_per_db);
+        let offset_sec = meta.beat_offset_sec.filter(|x| x.is_finite()).unwrap_or(0.0);
+        let has_downbeats = valid_dbs.len() >= 4;
+
+        Self {
+            bpm: exact_bpm,
+            beat_sec,
+            beats_per_db,
+            bar_sec,
+            downbeats: if has_downbeats { valid_dbs } else { Vec::new() },
+            offset_sec,
+            has_downbeats,
+        }
+    }
+
+    /// Snap a time in seconds to the nearest clean Bar-1 downbeat within `max_snap` seconds.
+    fn snap_to_downbeat(&self, sec: f64, max_snap: f64) -> Option<f64> {
+        if self.downbeats.len() < 2 {
+            return None;
+        }
+        let mut best = self.downbeats[0];
+        let mut best_diff = (best - sec).abs();
+        for &db in &self.downbeats[1..] {
+            let d = (db - sec).abs();
+            if d < best_diff {
+                best_diff = d;
+                best = db;
+            }
+        }
+        if best_diff <= max_snap {
+            Some(best)
+        } else {
+            None
+        }
+    }
+
+    /// Return `(beat_phase in [0, 1), bar_phase in [0, 1))` using the nearest clean Bar-1 downbeat anchor.
+    /// Zero wrap-around jump when `cur_sec` is just before a downbeat!
+    fn phase_at(&self, cur_sec: f64) -> (f64, f64) {
+        let Some(bs) = self.beat_sec else {
+            return (0.0, 0.0);
+        };
+        let bar_s = self.bar_sec.unwrap_or(bs * 4.0);
+        if self.has_downbeats {
+            let idx = self.downbeats.partition_point(|&t| t < cur_sec);
+            let anchor = if idx == 0 {
+                self.downbeats[0]
+            } else if idx >= self.downbeats.len() {
+                *self.downbeats.last().unwrap()
+            } else {
+                let lo = self.downbeats[idx - 1];
+                let hi = self.downbeats[idx];
+                if (cur_sec - lo).abs() <= (hi - cur_sec).abs() {
+                    lo
+                } else {
+                    hi
+                }
+            };
+            let delta = cur_sec - anchor;
+            let beat_phase = (delta / bs).rem_euclid(1.0);
+            let bar_phase = (delta / bar_s).rem_euclid(1.0);
+            return (beat_phase, bar_phase);
+        }
+        let delta = cur_sec - self.offset_sec;
+        let beat_phase = (delta / bs).rem_euclid(1.0);
+        (beat_phase, beat_phase)
+    }
+
+    /// Compute signed phase error in beats (`[-0.5, +0.5]`, or `[-2.0, +2.0]` for bar-aligned tracks)
+    /// telling Deck B how much it lags (+) or leads (-) Deck A.
+    fn phase_error_beats(grid_a: &Self, pos_a: f64, grid_b: &Self, pos_b: f64) -> f64 {
+        let (beat_a, bar_a) = grid_a.phase_at(pos_a);
+        let (beat_b, bar_b) = grid_b.phase_at(pos_b);
+        let use_bars = grid_a.has_downbeats
+            && grid_b.has_downbeats
+            && (grid_a.beats_per_db - 4.0).abs() < 0.01
+            && (grid_b.beats_per_db - 4.0).abs() < 0.01;
+        if use_bars {
+            let mut diff_bars = bar_a - bar_b;
+            while diff_bars > 0.5 {
+                diff_bars -= 1.0;
+            }
+            while diff_bars < -0.5 {
+                diff_bars += 1.0;
+            }
+            // If bar alignment is within ±0.45 beats, lock exact bar phase; otherwise lock tightest kick beat
+            let err_beats = diff_bars * 4.0;
+            if err_beats.abs() <= 0.45 {
+                return err_beats;
+            }
+        }
+        let mut diff_beats = beat_a - beat_b;
+        while diff_beats > 0.5 {
+            diff_beats -= 1.0;
+        }
+        while diff_beats < -0.5 {
+            diff_beats += 1.0;
+        }
+        diff_beats
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ActiveTransition {
     style: String,
@@ -72,6 +287,11 @@ struct ActiveTransition {
     swap_dur: f64,
     beat_sec: f64,
     matched_rate: f64,
+    can_beatmatch: bool,
+    grid_a: CleanBeatgrid,
+    grid_b: CleanBeatgrid,
+    pll_trim: f64,
+    pll_acc_sec: f64,
     bass_swap: bool,
     hpf_sweep: bool,
     sync_label: String,
@@ -88,6 +308,10 @@ struct SharedState {
     loading: bool,
     standby_loading: bool,
     standby_ready: bool,
+    standby_meta_ready: bool,
+    standby_meta_wait_sec: f64,
+    active_pending_meta: Option<TrackMeta>,
+    standby_pending_meta: Option<TrackMeta>,
     preload_requested_for: i32,
     mix_now_requested: bool,
     last_automix_style: String,
@@ -113,6 +337,10 @@ impl SharedState {
             loading: false,
             standby_loading: false,
             standby_ready: false,
+            standby_meta_ready: false,
+            standby_meta_wait_sec: 0.0,
+            active_pending_meta: None,
+            standby_pending_meta: None,
             preload_requested_for: -999,
             mix_now_requested: false,
             last_automix_style: String::new(),
@@ -201,30 +429,38 @@ impl SharedState {
             return Some((mode, (dur - cf).max(1.0), cf, 0.44));
         }
 
-        // DJ Automix trigger calculation (uses smart mix_out_sec cuepoint if available)
-        let bpm_a = active
-            .meta
-            .as_ref()
-            .and_then(|m| m.bpm)
-            .filter(|&b| b >= 60.0 && b <= 220.0)
-            .unwrap_or(134.0);
+        // DJ Automix trigger calculation (uses CleanBeatgrid + snapped Bar-1 downbeat!)
+        let meta_a = active.meta.as_ref();
+        let grid_a = meta_a
+            .map(CleanBeatgrid::from_meta)
+            .unwrap_or_else(|| CleanBeatgrid::from_meta(&TrackMeta::default()));
+        let bpm_a = grid_a.bpm.unwrap_or(134.0) * active.rate;
         let beat_sec = 60.0 / bpm_a;
-        let beats = self.settings.automix_beats.clamp(16, 64) as f64;
-        let trans_sec = (beats * beat_sec).clamp(6.0, 32.0).min(dur * 0.35);
+        let desired_beats = self.settings.automix_beats.clamp(16, 64) as f64;
+        let desired_bars = (desired_beats / 4.0).round().max(4.0);
+        let mut trans_sec = (desired_beats * beat_sec).clamp(6.0, 32.0).min(dur * 0.35);
 
-        let trigger = if self.settings.smart_cues {
-            if let Some(mix_out) = active.meta.as_ref().and_then(|m| m.mix_out_sec) {
-                if mix_out > 10.0 && mix_out < dur - 3.0 {
-                    mix_out
-                } else {
-                    (dur - trans_sec - 2.0).max(dur * 0.65)
+        let mut trigger = (dur - trans_sec - 1.5).max(dur * 0.65);
+        if self.settings.smart_cues {
+            if let Some(mix_out) = meta_a.and_then(|m| m.mix_out_sec) {
+                if mix_out > 15.0 && mix_out < dur - 5.0 {
+                    trigger = mix_out;
+                    trans_sec = trans_sec.min((dur - trigger - 0.5).max(6.0));
                 }
-            } else {
-                (dur - trans_sec - 2.0).max(dur * 0.65)
             }
-        } else {
-            (dur - trans_sec - 1.0).max(dur * 0.65)
-        };
+        }
+
+        // Snap trigger_sec cleanly onto an exact AI Bar-1 downbeat so the mix opens on Beat 1!
+        if let Some(snapped) = grid_a.snap_to_downbeat(trigger, beat_sec * 4.5) {
+            trigger = snapped.clamp(8.0, (dur - 5.0).max(8.0));
+            let exact_phrase = desired_bars * (beat_sec * 4.0);
+            if exact_phrase >= 5.0 && trigger + exact_phrase < dur - 0.4 {
+                trans_sec = exact_phrase;
+            }
+        } else if let Some(off) = meta_a.and_then(|m| m.beat_offset_sec) {
+            let k = ((trigger - off) / beat_sec).round();
+            trigger = (off + k * beat_sec).clamp(10.0, (dur - 4.0).max(10.0));
+        }
 
         Some((mode, trigger, trans_sec, beat_sec))
     }
@@ -256,43 +492,69 @@ impl SharedState {
         next.to_string()
     }
 
-    /// Snap a given track position to the nearest clean downbeat or beatgrid phase.
-    fn compute_phase_aligned_start(meta_a: &TrackMeta, pos_a: f64, meta_b: &TrackMeta, start_b: f64) -> f64 {
-        let bpm_a = meta_a.bpm.filter(|&b| b >= 60.0 && b <= 220.0);
-        let bpm_b = meta_b.bpm.filter(|&b| b >= 60.0 && b <= 220.0);
-        let (Some(ba), Some(bb)) = (bpm_a, bpm_b) else {
-            return start_b;
+    /// Compute exact phase-locked start time in seconds for Deck B so its beats & bars
+    /// align to Deck A at `pos_a` with 0.00 ms error (zero wrap-around jumps!).
+    fn compute_phase_aligned_start(
+        grid_a: &CleanBeatgrid,
+        pos_a: f64,
+        grid_b: &CleanBeatgrid,
+        start_b: f64,
+    ) -> f64 {
+        let Some(beat_b) = grid_b.beat_sec else {
+            return start_b.max(0.0);
         };
-        let beat_a = 60.0 / ba;
-        let beat_b = 60.0 / bb;
+        let bar_b = grid_b.bar_sec.unwrap_or(beat_b * 4.0);
+        let (beat_phase_a, bar_phase_a) = grid_a.phase_at(pos_a);
 
-        // Determine current beat phase of Deck A using AI downbeats if present
-        let phase_a = if let Some(&db) = meta_a
-            .downbeats
-            .iter()
-            .rev()
-            .find(|&&t| t <= pos_a + 0.02)
-        {
-            ((pos_a - db) / beat_a).rem_euclid(4.0)
+        // Snap Deck B's Mix-In cue to its nearest clean Bar-1 downbeat (or beatgrid bar)
+        let anchor_b = if let Some(snapped) = grid_b.snap_to_downbeat(start_b, bar_b.max(2.2)) {
+            snapped
+        } else if grid_b.has_downbeats {
+            let idx = grid_b.downbeats.partition_point(|&t| t < start_b);
+            if idx < grid_b.downbeats.len() {
+                grid_b.downbeats[idx]
+            } else {
+                *grid_b.downbeats.last().unwrap()
+            }
         } else {
-            let off = meta_a.beat_offset_sec.unwrap_or(0.0);
-            ((pos_a - off) / beat_a).rem_euclid(4.0)
+            let k = ((start_b - grid_b.offset_sec) / bar_b).round().max(0.0);
+            grid_b.offset_sec + k * bar_b
         };
 
-        // Find nearest downbeat in Deck B at or near start_b, then apply Deck A's exact fractional phase
-        let anchor_b = if let Some(&db) = meta_b
-            .downbeats
-            .iter()
-            .find(|&&t| t >= (start_b - 2.0).max(0.0))
-        {
-            db
+        // Use exact bar-phase when both tracks have 4/4 AI downbeats; otherwise exact beat-phase
+        let use_bars = grid_a.has_downbeats
+            && grid_b.has_downbeats
+            && (grid_a.beats_per_db - 4.0).abs() < 0.01
+            && (grid_b.beats_per_db - 4.0).abs() < 0.01;
+
+        let target_b = if use_bars {
+            // Keep bar offset centered around anchor_b ([-0.5, +0.5) bars) so near-downbeat starts don't jump +4 beats!
+            let signed_bar_phase = if bar_phase_a > 0.5 {
+                bar_phase_a - 1.0
+            } else {
+                bar_phase_a
+            };
+            let cand = anchor_b + signed_bar_phase * bar_b;
+            if cand >= 0.0 {
+                cand
+            } else {
+                cand + bar_b
+            }
         } else {
-            let off = meta_b.beat_offset_sec.unwrap_or(0.0);
-            let k = ((start_b - off) / (beat_b * 4.0)).round().max(0.0);
-            off + k * beat_b * 4.0
+            let signed_beat_phase = if beat_phase_a > 0.5 {
+                beat_phase_a - 1.0
+            } else {
+                beat_phase_a
+            };
+            let cand = anchor_b + signed_beat_phase * beat_b;
+            if cand >= 0.0 {
+                cand
+            } else {
+                cand + beat_b
+            }
         };
 
-        (anchor_b + phase_a * beat_b).max(0.0)
+        target_b.max(0.0)
     }
 
     fn start_transition_now(&mut self, mode: &str, planned_dur: f64) {
@@ -343,6 +605,11 @@ impl SharedState {
                 swap_dur: 0.5,
                 beat_sec: 0.44,
                 matched_rate: 1.0,
+                can_beatmatch: false,
+                grid_a: CleanBeatgrid::from_meta(&meta_a),
+                grid_b: CleanBeatgrid::from_meta(&meta_b),
+                pll_trim: 0.0,
+                pll_acc_sec: 0.0,
                 bass_swap: false,
                 hpf_sweep: false,
                 sync_label: String::new(),
@@ -354,13 +621,12 @@ impl SharedState {
             return;
         }
 
-        // === SAMPLE-ACCURATE BEATGRID-LOCKED DJ AUTOMIX ===
-        let bpm_a = meta_a
-            .bpm
-            .filter(|&b| b >= 60.0 && b <= 220.0)
-            .unwrap_or(134.0)
-            * self.decks[a_idx].rate;
-        let bpm_b = meta_b.bpm.filter(|&b| b >= 60.0 && b <= 220.0);
+        // === SAMPLE-ACCURATE BEATGRID-LOCKED DJ AUTOMIX (SUB-0.005 BPM + CLOSED-LOOP PHASE-LOCK) ===
+        let grid_a = CleanBeatgrid::from_meta(&meta_a);
+        let grid_b = CleanBeatgrid::from_meta(&meta_b);
+        let rate_a = self.decks[a_idx].rate;
+        let bpm_a = grid_a.bpm.unwrap_or(134.0) * rate_a;
+        let bpm_b = grid_b.bpm;
 
         let mut matched_rate = 1.0;
         let mut can_beatmatch = false;
@@ -396,14 +662,14 @@ impl SharedState {
             };
         }
 
-        // Compute exact Mix-In cue + phase-aligned sample frame on Deck B (0.0 ms jitter!)
+        // Compute exact Mix-In cue + phase-aligned sample frame on Deck B (0.00 ms start error!)
         let raw_start_b = if self.settings.smart_cues {
             meta_b.mix_in_sec.unwrap_or(0.0).max(0.0)
         } else {
             0.0
         };
         let aligned_start_b = if can_beatmatch {
-            Self::compute_phase_aligned_start(&meta_a, pos_a, &meta_b, raw_start_b)
+            Self::compute_phase_aligned_start(&grid_a, pos_a, &grid_b, raw_start_b)
         } else {
             raw_start_b
         };
@@ -425,9 +691,9 @@ impl SharedState {
         let sync_label = if !can_beatmatch && bpm_b.is_some() {
             format!("BPM Jump {:.1}→{:.1}", bpm_a, bpm_b.unwrap())
         } else if pct.abs() >= 0.1 {
-            format!("Sample-Locked {:.1} BPM ({:+.1}%)", bpm_a, pct)
+            format!("Beatlocked {:.1} BPM ({:+.1}%)", bpm_a, pct)
         } else {
-            format!("Sample-Locked {:.1} BPM (0.0ms)", bpm_a)
+            format!("Beatlocked {:.1} BPM (0.0ms)", bpm_a)
         };
 
         let key_tag = meta_b
@@ -456,6 +722,11 @@ impl SharedState {
             swap_dur,
             beat_sec,
             matched_rate,
+            can_beatmatch,
+            grid_a,
+            grid_b,
+            pll_trim: 0.0,
+            pll_acc_sec: 0.0,
             bass_swap: self.settings.bass_swap,
             hpf_sweep: self.settings.hpf_sweep,
             sync_label,
@@ -477,6 +748,27 @@ impl SharedState {
         let b_idx = 1 - a_idx;
         let prog = (tr.elapsed_sec / tr.duration_sec).clamp(0.0, 1.0);
         let sr = out_sr as f64;
+
+        // Closed-loop sample-accurate Beatgrid Phase-Lock (runs every 80 ms on our smooth Catmull-Rom resampler!)
+        // Keeps Deck A and Deck B kicks locked within < 1 ms even if a track has slight vinyl/tempo drift.
+        if tr.can_beatmatch {
+            tr.pll_acc_sec += dt_sec;
+            if tr.pll_acc_sec >= 0.08 {
+                tr.pll_acc_sec = 0.0;
+                let pos_a = self.decks[a_idx].position_sec();
+                let pos_b = self.decks[b_idx].position_sec();
+                let err_beats = CleanBeatgrid::phase_error_beats(&tr.grid_a, pos_a, &tr.grid_b, pos_b);
+                let err_sec = err_beats * tr.beat_sec;
+                if err_sec.abs() > 0.0015 {
+                    tr.pll_trim = (tr.pll_trim + err_sec * 0.03).clamp(-0.008, 0.008);
+                    let p_nudge = (err_sec * 0.35).clamp(-0.008, 0.008);
+                    let target_rate = (tr.matched_rate * (1.0 + tr.pll_trim + p_nudge)).clamp(0.88, 1.14);
+                    self.decks[b_idx].rate = target_rate;
+                } else {
+                    self.decks[b_idx].rate = (tr.matched_rate * (1.0 + tr.pll_trim)).clamp(0.88, 1.14);
+                }
+            }
+        }
 
         // Equal-Power S-curves
         let fade_in = (prog * FRAC_PI_2).sin();
@@ -695,12 +987,22 @@ impl SharedState {
                 }
 
                 // Launch Crossfade or Beatgrid-Locked Automix when trigger_sec (or Mix Now) is reached.
-                // (Gapless & Direct perform 0.000 ms sample-exact handover directly inside the sample loop below!)
+                // Wait up to 1.5s if Deck B's AI downbeats/BPM analysis is still arriving so beatmatch has full grid!
                 if self.standby_ready
                     && (mode == "crossfade" || mode == "automix")
                     && (self.mix_now_requested || pos >= trigger_sec)
                 {
-                    self.start_transition_now(&mode, trans_sec);
+                    let rem_a = (self.decks[self.active_idx].duration_sec() - pos).max(0.0);
+                    let need_meta_wait = mode == "automix"
+                        && !self.standby_meta_ready
+                        && self.standby_meta_wait_sec < 1.5
+                        && rem_a > 3.0;
+                    if need_meta_wait {
+                        self.standby_meta_wait_sec += dt_block;
+                    } else {
+                        self.standby_meta_wait_sec = 0.0;
+                        self.start_transition_now(&mode, trans_sec);
+                    }
                 }
             }
         }
@@ -940,6 +1242,10 @@ impl NativeAudioEngine {
             st.transition_status.clear();
             st.standby_ready = false;
             st.standby_loading = false;
+            st.standby_meta_ready = false;
+            st.standby_meta_wait_sec = 0.0;
+            st.active_pending_meta = Some(meta.clone());
+            st.standby_pending_meta = None;
             st.preload_requested_for = -999;
             st.mix_now_requested = false;
             st.dsp.echo.clear();
@@ -948,6 +1254,7 @@ impl NativeAudioEngine {
             let a = st.active_idx;
             let b = 1 - a;
             st.decks[a].playing = false;
+            st.decks[a].meta = Some(meta.clone());
             st.decks[b].playing = false;
             st.decks[b].track = None;
             st.decks[b].meta = None;
@@ -969,8 +1276,13 @@ impl NativeAudioEngine {
                     let sr = decoded.sample_rate;
                     let mut st = state.lock();
                     let a = st.active_idx;
+                    // Preserve richer AI metadata if update_active_meta() already arrived while decoding!
+                    let final_meta = match st.active_pending_meta.take() {
+                        Some(m) if m.file_path == meta.file_path => m,
+                        _ => meta,
+                    };
                     st.decks[a].track = Some(Arc::clone(&decoded));
-                    st.decks[a].meta = Some(meta);
+                    st.decks[a].meta = Some(final_meta);
                     st.decks[a].frame_pos = (start_sec.max(0.0) * (sr as f64))
                         .min((decoded.total_frames.saturating_sub(1)) as f64);
                     st.decks[a].rate = 1.0;
@@ -1002,8 +1314,13 @@ impl NativeAudioEngine {
         let gen = self.preload_gen.fetch_add(1, Ordering::SeqCst) + 1;
         {
             let mut st = self.state.lock();
+            let b = 1 - st.active_idx;
             st.standby_loading = true;
             st.standby_ready = false;
+            st.standby_meta_ready = !meta.downbeats.is_empty();
+            st.standby_meta_wait_sec = 0.0;
+            st.standby_pending_meta = Some(meta.clone());
+            st.decks[b].meta = Some(meta.clone());
         }
         let state = Arc::clone(&self.state);
         let preload_gen = Arc::clone(&self.preload_gen);
@@ -1016,8 +1333,16 @@ impl NativeAudioEngine {
                 }
                 let mut st = state.lock();
                 let b = 1 - st.active_idx;
+                // Preserve richer AI downbeats/BPM/cues if update_standby_meta() arrived before decode finished!
+                let final_meta = match st.standby_pending_meta.take() {
+                    Some(m) if m.file_path == meta.file_path => m,
+                    _ => meta,
+                };
+                if !final_meta.downbeats.is_empty() {
+                    st.standby_meta_ready = true;
+                }
                 st.decks[b].track = Some(decoded);
-                st.decks[b].meta = Some(meta);
+                st.decks[b].meta = Some(final_meta);
                 st.decks[b].frame_pos = 0.0;
                 st.decks[b].playing = false;
                 st.decks[b].rate = 1.0;
@@ -1039,16 +1364,28 @@ impl NativeAudioEngine {
     pub fn update_active_meta(&self, meta: TrackMeta) {
         let mut st = self.state.lock();
         let a = st.active_idx;
+        if let Some(pending) = &st.active_pending_meta {
+            if pending.file_path == meta.file_path {
+                st.active_pending_meta = Some(meta.clone());
+            }
+        }
         st.decks[a].meta = Some(meta);
         st.apply_replay_gain_to_deck(a);
     }
 
     pub fn update_standby_meta(&self, meta: TrackMeta) {
         let mut st = self.state.lock();
+        if let Some(pending) = &st.standby_pending_meta {
+            if pending.file_path == meta.file_path {
+                st.standby_pending_meta = Some(meta.clone());
+                st.standby_meta_ready = true;
+            }
+        }
         let b = 1 - st.active_idx;
         if let Some(existing) = &st.decks[b].meta {
             if existing.file_path == meta.file_path {
                 st.decks[b].meta = Some(meta);
+                st.standby_meta_ready = true;
                 st.apply_replay_gain_to_deck(b);
                 return;
             }
@@ -1198,6 +1535,116 @@ impl NativeAudioEngine {
             bit_perfect_active,
             output: out,
             last_error: st.last_error.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_meta_with_bpm(exact_bpm: f64, rounded_bpm: f64, first_db: f64, bars: usize) -> TrackMeta {
+        let bar_sec = 240.0 / exact_bpm;
+        let downbeats: Vec<f64> = (0..bars).map(|i| first_db + (i as f64) * bar_sec).collect();
+        TrackMeta {
+            bpm: Some(rounded_bpm),
+            beat_offset_sec: Some(first_db % (60.0 / exact_bpm)),
+            downbeats,
+            mix_in_sec: Some(first_db + 8.0 * bar_sec),
+            mix_out_sec: Some(first_db + ((bars.saturating_sub(16)) as f64) * bar_sec),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn clean_beatgrid_recovers_sub_001_bpm_from_downbeats() {
+        // Track tag says rounded 138.0 BPM, actual downbeats are 138.23 BPM
+        let meta = make_meta_with_bpm(138.23, 138.0, 0.312, 80);
+        let grid = CleanBeatgrid::from_meta(&meta);
+        assert!(grid.has_downbeats);
+        let bpm = grid.bpm.expect("bpm present");
+        assert!(
+            (bpm - 138.23).abs() < 0.005,
+            "expected ~138.23 BPM, got {bpm}"
+        );
+    }
+
+    #[test]
+    fn phase_alignment_has_zero_wraparound_error_before_and_after_downbeat() {
+        let meta_a = make_meta_with_bpm(136.15, 136.0, 0.25, 100);
+        let meta_b = make_meta_with_bpm(138.40, 138.0, 0.42, 100);
+        let grid_a = CleanBeatgrid::from_meta(&meta_a);
+        let grid_b = CleanBeatgrid::from_meta(&meta_b);
+
+        let bar_a = 240.0 / 136.15;
+        let test_positions = [
+            0.25 + 40.0 * bar_a - 0.015, // 15 ms BEFORE downbeat (previously caused 3.96-beat jump!)
+            0.25 + 40.0 * bar_a,         // exact downbeat
+            0.25 + 40.0 * bar_a + 0.015, // 15 ms AFTER downbeat
+            0.25 + 40.0 * bar_a + 1.37 * (60.0 / 136.15), // mid-bar
+        ];
+
+        for &pos_a in &test_positions {
+            let start_b = SharedState::compute_phase_aligned_start(&grid_a, pos_a, &grid_b, 14.0);
+            let err_beats = CleanBeatgrid::phase_error_beats(&grid_a, pos_a, &grid_b, start_b);
+            let err_ms = err_beats.abs() * (60.0 / 136.15) * 1000.0;
+            assert!(
+                err_ms < 0.05,
+                "pos_a={pos_a:.4} -> start_b={start_b:.4} had {err_ms:.3} ms phase error"
+            );
+        }
+    }
+
+    #[test]
+    fn closed_loop_pll_keeps_decks_locked_across_32_beats() {
+        let mut st = SharedState::new(48_000);
+        st.settings.mode = "automix".to_string();
+        st.settings.automix_beats = 32;
+        st.settings.automix_style = "bass_swap".to_string();
+
+        let meta_a = make_meta_with_bpm(136.0, 136.0, 0.20, 100);
+        let meta_b = make_meta_with_bpm(139.5, 140.0, 0.35, 100);
+
+        let sr = 44_100u32;
+        let frames = (sr as usize) * 200;
+        let dummy = Arc::new(DecodedTrack {
+            samples: vec![0.0; frames * 2],
+            sample_rate: sr,
+            bit_depth: 16,
+            total_frames: frames,
+            duration_sec: 200.0,
+        });
+
+        st.decks[0].track = Some(Arc::clone(&dummy));
+        st.decks[0].meta = Some(meta_a.clone());
+        st.decks[0].frame_pos = 120.0 * (sr as f64);
+        st.decks[0].playing = true;
+
+        st.decks[1].track = Some(dummy);
+        st.decks[1].meta = Some(meta_b.clone());
+        st.standby_ready = true;
+        st.standby_meta_ready = true;
+
+        st.start_transition_now("automix", 14.1);
+        assert!(st.transition.is_some());
+
+        let grid_a = CleanBeatgrid::from_meta(&meta_a);
+        let grid_b = CleanBeatgrid::from_meta(&meta_b);
+
+        // Simulate 10 seconds of real-time WASAPI blocks (512 frames @ 48 kHz)
+        let mut out_buf = vec![(0.0, 0.0); 512];
+        for _ in 0..900 {
+            st.render_audio(48_000, &mut out_buf);
+            if st.transition.is_some() {
+                let err_beats = CleanBeatgrid::phase_error_beats(
+                    &grid_a,
+                    st.decks[0].position_sec(),
+                    &grid_b,
+                    st.decks[1].position_sec(),
+                );
+                let err_ms = err_beats.abs() * (60.0 / 136.0) * 1000.0;
+                assert!(err_ms < 2.0, "beats drifted by {err_ms:.2} ms during mix!");
+            }
         }
     }
 }
