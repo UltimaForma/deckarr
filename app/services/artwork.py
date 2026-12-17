@@ -12,7 +12,7 @@ from mutagen.mp4 import MP4, MP4Cover
 from sqlalchemy.orm import Session
 
 from app.config import config
-from app.models import Release
+from app.models import AudioAnalysisCache, Release
 from app.services.importer import _collect_audio_files
 from app.services.metadata.aggregator import MetadataAggregator, _pick_best_discogs_hit
 
@@ -59,6 +59,17 @@ async def download_and_embed_cover(
                 for af in _collect_audio_files(folder):
                     if _embed_cover_in_audio(af, img_bytes, mime):
                         embedded_count += 1
+                        # Keep AudioAnalysisCache size/mtime synced so embedded artwork doesn't invalidate scans
+                        try:
+                            st = af.stat()
+                            arow = db.query(AudioAnalysisCache).filter(
+                                AudioAnalysisCache.file_path.in_([str(af), str(af.resolve())])
+                            ).first()
+                            if arow is not None:
+                                arow.file_size = st.st_size
+                                arow.file_mtime = st.st_mtime
+                        except OSError:
+                            pass
         else:
             release.cover_url = image_url
     else:

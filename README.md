@@ -1,4 +1,4 @@
-# Deckarr v2.9.2
+# Deckarr v2.10.1
 
 **Deckarr** is een standalone `*arr`-applicatie én Dual-Deck Trance DJ-player speciaal gebouwd voor **trance, techno & elektronische muziek**: Mix Series (**Mixed + Unmixed**), Compilaties, Artiesten-albums, **Loose Tracks**-curatie met Chromaprint duplicaat-detector, **AI TrackSense-structuur**, **Multi-Style DJ Automix** en **DJ Transition Brain**.
 
@@ -26,6 +26,7 @@
   - **djay Pro-stijl TrackSense Wavebar** over de volledige breedte met secties (`Intro`, `Groove`, `Buildup`, `Drop`, `Break`, `Outro`), directe `[ IN` / `OUT ]` cue-knoppen, Serato/Rekordbox XML cue-import, en **multi-core CPU AI-analyse** in 3 modi (`⚡ Ultra-Fast Librosa`, `🧠 Deep AI harmonix-fold0`, `🧠 Deep AI Max harmonix-all`).
   - **Smooth Beatmatching & 6 DJ Automix Overgangsstijlen:** Silent Pre-Roll Glide-Lock beatmatching (met live beatmatch-telemetrie) en `🧠 Smart Auto`, `🎛 Bass-Swap`, `🌊 Echo Out (3/4b DJM)`, `🎚 Dual Filter Blend`, `⚡ Drop-Swap`, `✨ Breakdown Wash`.
   - **🎧 DJ Transition Brain:** Leert echte DJ-overgangen uit je eigen Mix-Series/`.cue`-sheets, handmatig geplakte tracklists (1001Tracklists / YouTube / SoundCloud) en optioneel Last.fm.
+- **💻 Deckarr Desktop Player (Windows, `desktop/`):** Lichtgewicht native Windows-speler (Tauri v2 + Rust) die verbindt met je TrueNAS Deckarr-server (hybride "Plex + Plexamp"-model), met **WASAPI Shared & Exclusive (Bit-Perfect)** voor DAC/Amp, 64-bit float DSP, **5 ms Lookahead 4× True-Peak Limiter**, sample-accurate Dual-Deck DJ Automix, System Tray en Windows SMTC hardware-mediatoetsen.
 - **16 Trance & Audiophile Thema's** + live log-viewer (`Settings → 📋 Logs`) met automatische API-key maskering.
 - **Volledige `*arr`-stack + automatische import:** Prowlarr 1-klik sync, Torznab, Newznab, Soulseek (`slskd`), SABnzbd, NZBGet, qBittorrent, Transmission, automatische post-processing naar de juiste map + opruimen in downloadclient, automatische fallback-zoekactie bij mislukte SABnzbd-downloads + Plex Auto-Sync.
 
@@ -34,8 +35,6 @@
 ## Updaten op TrueNAS / Dockge (via GitHub)
 
 ```bash
-cd /mnt/Apps/configs/deckarr/src
-sudo git pull
-sudo docker build -t deckarr:local .
+sudo git -C /mnt/Apps/configs/deckarr/src pull && sudo docker build -t deckarr:local /mnt/Apps/configs/deckarr/src
 ```
-Daarna **`deckarr`** in Dockge op **Down → Up** klikken (niet alleen Restart, zodat de nieuwe image gebruikt wordt) + `Ctrl+F5` in de browser.
+Daarna **`deckarr`** in Dockge op **Edit → Save/Deploy** of **Down → Up** klikken (niet alleen Restart, zodat de nieuwe image gebruikt wordt) + `Ctrl+F5` in de browser.

@@ -48,7 +48,7 @@ Whenever making code changes for a new version:
 2. **Cache busting:** Update `?v=X.Y.Z` on `styles.css`, `audio_engine.js`, and `app.js` in `app/static/index.html` to match `__version__`.
 3. **Docs & Roadmap:** Update the version header (and feature summary when relevant) in `README.md`, and move completed items in `TODO.md` into a `## Afgerond in vX.Y.Z` section.
 4. **Verification:** Run `node --check` on modified JS files (`app/static/audio_engine.js`, `app/static/app.js`) and `python -m py_compile` on modified Python files before finishing (check `%LOCALAPPDATA%\Programs\Python\Python314\python.exe` and `C:\Program Files\nodejs\node.exe` if not yet on `PATH`).
-5. **Deployment reminder:** Briefly note the standard update flow when a release is ready:
+5. **Deployment reminder:** Briefly note the standard update flow when a release is ready, always giving the copy-pasteable TrueNAS command without `cd` (since `truenas_admin` lacks `cd` permission on the source folder):
    - GitHub Desktop: **Commit → Push**
-   - Server shell: `git pull` + `docker build -t deckarr:local ...`
-   - Dockge: **Down → Up** (never plain Restart, so the rebuilt image is used) + browser `Ctrl+F5`.
+   - TrueNAS shell: `sudo git -C /mnt/Apps/configs/deckarr/src pull && sudo docker build -t deckarr:local /mnt/Apps/configs/deckarr/src`
+   - Dockge: **Edit → Save/Deploy** or **Down → Up** (never plain Restart, so the rebuilt image is used) + browser `Ctrl+F5`.

@@ -44,6 +44,7 @@ from app.services.loose_tracks import (
     get_loose_tracks_dir,
     list_release_local_files,
     preview_clean_loose_tracks,
+    relink_orphaned_analysis_cache,
     scan_loose_tracks_and_duplicates,
 )
 from app.utils import get_setting
@@ -127,6 +128,14 @@ def apply_clean_loose(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     return apply_clean_loose_tracks(db, payload.file_paths)
+
+
+@router.post("/loose-tracks/relink-cache")
+def relink_loose_analysis_cache_endpoint(
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Recover and re-link orphaned AudioAnalysisCache (AI Structure / BPM / Fingerprint) rows."""
+    return relink_orphaned_analysis_cache(db)
 
 
 @router.post("/loose-tracks/fingerprint/start")

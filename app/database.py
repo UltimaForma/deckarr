@@ -21,7 +21,7 @@ def _make_engine():
     config.config_dir.mkdir(parents=True, exist_ok=True)
     eng = create_engine(
         config.database_url,
-        connect_args={"check_same_thread": False},
+        connect_args={"check_same_thread": False, "timeout": 30},
         future=True,
     )
 
@@ -29,6 +29,7 @@ def _make_engine():
     def _set_sqlite_pragma(dbapi_connection, _connection_record):
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=30000")
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
 

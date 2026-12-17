@@ -13,8 +13,24 @@
 - [ ] **Rekordbox XML & M3U8 Exporteren:** Alle berekende BPM, Camelot Keys, AI-downbeats en IN/OUT cuepoints exporteren naar `rekordbox.xml` / `.m3u8`.
 
 ### 💻 Windows Desktop Player (Hybride "Plex + Plexamp"-model)
-- [ ] **Fase 2 — Deckarr Desktop Player v1 (`desktop/`, Tauri + Rust):** Lichte native Windows-speler die verbindt met de TrueNAS Deckarr-server (bibliotheek, zoeken, TrackSense waveform & Auto-DJ) met een eigen native audio-engine: **WASAPI Shared & Exclusive** (bit-perfect naar DAC/Amp), 32-bit/64-bit float headroom + echte lookahead True-Peak limiter, pro-grade pitch-lock (zonder Chrome WSOLA-limieten) en systeemvak/mediatoetsen.
 - [ ] **Fase 3 — Uitklapbare Dual-Deck DJ-modus & Hardware:** Met 1 klik schakelen van luister-player naar volledige Dual-Deck DJ-weergave (stacked waveforms, EQ/faders), 4-kanaals **Master + Koptelefoon-Cue** routing, en **USB-MIDI** ondersteuning (met o.a. kant-en-klare mapping voor een Pioneer/AlphaTheta **DDJ-FLX4**).
+
+## Afgerond in v2.10.1
+- [x] **Automatisch herstel van losgeraakte AI-scans (`relink_orphaned_analysis_cache` in `loose_tracks.py`, `main.py`):**
+  - Koppelt bij opstarten (en via `POST /api/loose-tracks/relink-cache`) wees-rijen uit `audio_analysis_cache` (zoals AI Structure-scans waarvan de bestandsnaam door *Clean Names & Tags* veranderde) automatisch en veilig terug op basis van genormaliseerde bestandsnaam + exacte speelduur (`duration_sec`), zodat reeds gescande tracks niet opnieuw geanalyseerd hoeven te worden.
+- [x] **Bulletproof cache-migratie & SQLite stabiliteit (`loose_tracks.py`, `database.py`, `audio_analyzer.py`, `artwork.py`, `releases.py`):**
+  - `PRAGMA busy_timeout=30000` toegevoegd tegen `database is locked` tijdens grote `Clean Names & Tags`-batches.
+  - Atomaire SQL-migratie (`_migrate_analysis_row_safely`) met terugdraai-beveiliging als een DB-commit faalt na hernoemen op schijf, plus automatische `file_size`/`file_mtime`-sync na *Write BPM/Key* en *Fetch Covers* en bescherming tegen het overschrijven van AI-downbeats/cues bij een BPM/Key-herscan.
+- [x] **Deckarr Desktop Player — 0,000 ms sample-exacte Gapless & directe preload (`desktop/`):**
+  - Deck B wordt nu al na 1,5 s op de achtergrond voorgeladen (FLAC-decode parallel aan `/api/audio/analyze`) en schakelt bij `Gapless`, `Direct` en *Mixed albums* op exact dezelfde sample (0,000 ms) over naar Deck B.
+
+## Afgerond in v2.10.0
+- [x] **Fase 2 — Deckarr Desktop Player v1 (`desktop/`, Tauri v2 + Rust Native Audio Engine):**
+  - **Native Windows WASAPI Shared & Exclusive (Bit-Perfect):** Directe apparaat-selectie (koptelefoon / USB-DAC / versterker), automatische native sample-rate switching in Exclusive-modus (24-bit/32-bit/16-bit) en heldere `BIT-PERFECT` status-indicator met veilige fallback naar Shared.
+  - **64-bit Float Audio Engine & Zero-Clipping Limiter (`audio/dsp.rs`, `audio/decoder.rs`):** Lossless in-memory FLAC/MP3/WAV/M4A/OGG decoding via Symphonia, 10-band EQ met automatische headroom-guard, Bauer Headphone Crossfeed, EBU R128 ReplayGain (`-1.0 dBTP`), en een **5 ms Lookahead 4× True-Peak Brickwall Limiter (`-0.3 dBTP`)** met live L/R Peak & Limiter GR meters.
+  - **Sample-Accurate Dual-Deck DJ Automix (`audio/engine.rs`):** 0 ms Gapless (ook automatisch voor Mixed albums), Smooth Crossfade en sample-nauwkeurige Beatgrid Phase-Lock DJ overgangen (`Smart Auto`, `Bass-Swap`, `Echo Out`, `Filter Blend`, `Drop-Swap`, `Breakdown Wash`) + 1-klik Infinite Auto-DJ.
+  - **Plexamp-stijl Desktop UI & Windows OS-integratie (`desktop/ui/`, `media.rs`, `lib.rs`):** Bibliotheek-browser (Artist Albums, Series Mixed/Unmixed, Compilations, Loose Tracks), TrackSense AI-waveform met directe cuepoint-opslag op de server, System Tray voor achtergrondspelen en native Windows SMTC hardware-mediatoetsen.
+- [x] **Server CORS ondersteuning (`app/main.py`):** Stelt Deckarr Desktop Player en lokale LAN-clients in staat om probleemloos API-data en albumhoezen op te halen.
 
 ## Afgerond in v2.9.2
 - [x] **Zero-Clipping Master Audio Engine (`audio_engine.js`):**

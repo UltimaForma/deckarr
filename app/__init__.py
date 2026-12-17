@@ -1,3 +1,3 @@
 """Deckarr - Electronic Music, Mix Series, Compilation & AI DJ Automix *arr manager."""
 
-__version__ = "2.9.2"
+__version__ = "2.10.1"

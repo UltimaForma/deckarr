@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import HistoryEvent, Release, Series
+from app.models import AudioAnalysisCache, HistoryEvent, Release, Series
 from app.routers.series import _release_to_out
 from app.schemas import GrabRequest, ReleaseOut, ReleaseUpdate, SearchCandidateOut
 from app.services.album_inspector import inspect_release_tracks
@@ -448,6 +448,17 @@ async def write_release_bpm_key_tags(release_id: int, db: Session = Depends(get_
             res = await asyncio.to_thread(analyze_audio_file, db, f, False)
             if write_bpm_key_tags(f, res.get("bpm"), res.get("camelot_key", "")):
                 written += 1
+                try:
+                    st = f.stat()
+                    arow = db.query(AudioAnalysisCache).filter(
+                        AudioAnalysisCache.file_path.in_([str(f), str(f.resolve())])
+                    ).first()
+                    if arow is not None:
+                        arow.file_size = st.st_size
+                        arow.file_mtime = st.st_mtime
+                        db.commit()
+                except Exception:
+                    pass
         except Exception:
             pass
     trigger_plex_refresh_sync_best_effort(db)

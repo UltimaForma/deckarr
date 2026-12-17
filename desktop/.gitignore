@@ -1,0 +1,6 @@
+# Rust & Tauri build outputs (never commit compiled binaries or Cargo target caches)
+src-tauri/target/
+src-tauri/gen/
+node_modules/
+dist/
+*.log

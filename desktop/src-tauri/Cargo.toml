@@ -1,0 +1,30 @@
+[package]
+name = "deckarr-desktop"
+version = "0.1.0"
+description = "Deckarr Desktop Player — Native Windows WASAPI Shared/Exclusive & Dual-Deck AI DJ Player"
+authors = ["Deckarr"]
+edition = "2021"
+
+[lib]
+name = "deckarr_desktop_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+symphonia = { version = "0.5", features = ["flac", "mp3", "pcm", "wav", "isomp4", "aac", "ogg", "vorbis", "aiff"] }
+wasapi = "0.16"
+souvlaki = "0.8"
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

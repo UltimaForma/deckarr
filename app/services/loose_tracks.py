@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from mutagen import File as MutagenFile
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.models import AudioAnalysisCache, HistoryEvent, LooseTrackCache, Release
@@ -1274,21 +1275,14 @@ def apply_clean_loose_tracks(db: Session, file_paths: list[str]) -> dict[str, An
             new_key = str(final_path)
 
             if analysis_row is not None:
-                if analysis_row.file_path != new_key:
-                    old_cached_key = analysis_row.file_path
-                    existing_target_a = db.query(AudioAnalysisCache).filter(AudioAnalysisCache.file_path == new_key).first()
-                    if existing_target_a and existing_target_a.file_path != analysis_row.file_path:
-                        db.delete(existing_target_a)
-                        db.flush()
-                    analysis_row.file_path = new_key
-                    db.flush()
+                old_cached_key = analysis_row.file_path
+                _migrate_analysis_row_safely(db, old_cached_key, new_key, new_stat.st_size, new_stat.st_mtime)
+                if old_cached_key != new_key:
                     _migrate_acoustic_cache_path(old_cached_key, new_key)
                     if isinstance(_ACOUSTIC_CACHE.get("fp_path_set"), set):
                         _ACOUSTIC_CACHE["fp_path_set"].discard(old_cached_key)
                         _ACOUSTIC_CACHE["fp_path_set"].discard(raw)
                         _ACOUSTIC_CACHE["fp_path_set"].add(new_key)
-                analysis_row.file_size = new_stat.st_size
-                analysis_row.file_mtime = new_stat.st_mtime
 
             cache_row = (
                 db.query(LooseTrackCache)
@@ -1297,26 +1291,39 @@ def apply_clean_loose_tracks(db: Session, file_paths: list[str]) -> dict[str, An
             )
             new_meta = read_track_metadata(final_path)
             if cache_row is not None:
-                if cache_row.file_path != new_key:
+                old_cache_key = cache_row.file_path
+                if old_cache_key != new_key:
                     existing_target_c = db.query(LooseTrackCache).filter(LooseTrackCache.file_path == new_key).first()
-                    if existing_target_c and existing_target_c.file_path != cache_row.file_path:
+                    if existing_target_c and existing_target_c.file_path != old_cache_key:
                         db.delete(existing_target_c)
                         db.flush()
-                    cache_row.file_path = new_key
+                    db.execute(
+                        text("UPDATE loose_tracks_cache SET file_path = :nk WHERE file_path = :ok"),
+                        {"nk": new_key, "ok": old_cache_key},
+                    )
                     db.flush()
-                cache_row.file_name = new_meta["file_name"]
-                cache_row.file_size = new_stat.st_size
-                cache_row.file_mtime = new_stat.st_mtime
-                cache_row.artist = new_meta["artist"]
-                cache_row.title = new_meta["title"]
-                cache_row.album = ""
-                cache_row.full_key = new_meta["full_key"]
-                cache_row.base_key = new_meta["base_key"]
+                    db.expire_all()
+                    cache_row = db.query(LooseTrackCache).filter(LooseTrackCache.file_path == new_key).first()
+                if cache_row is not None:
+                    cache_row.file_name = new_meta["file_name"]
+                    cache_row.file_size = new_stat.st_size
+                    cache_row.file_mtime = new_stat.st_mtime
+                    cache_row.artist = new_meta["artist"]
+                    cache_row.title = new_meta["title"]
+                    cache_row.album = ""
+                    cache_row.full_key = new_meta["full_key"]
+                    cache_row.base_key = new_meta["base_key"]
 
             db.commit()
             cleaned_count += 1
         except Exception as exc:
             db.rollback()
+            # Never leave a renamed file orphaned from its SQLite cache if DB commit failed!
+            try:
+                if "final_path" in locals() and "src" in locals() and final_path != src and final_path.exists() and not src.exists():
+                    final_path.rename(src)
+            except Exception:
+                pass
             errors.append(f"{Path(raw).name}: {exc}")
 
     if cleaned_count > 0:
@@ -1382,21 +1389,14 @@ def apply_loose_track_identity(db: Session, file_path: str, artist: str, title: 
     new_key = str(final_path)
 
     if analysis_row is not None:
-        if analysis_row.file_path != new_key:
-            old_cached_key = analysis_row.file_path
-            existing_target_a = db.query(AudioAnalysisCache).filter(AudioAnalysisCache.file_path == new_key).first()
-            if existing_target_a and existing_target_a.file_path != analysis_row.file_path:
-                db.delete(existing_target_a)
-                db.flush()
-            analysis_row.file_path = new_key
-            db.flush()
+        old_cached_key = analysis_row.file_path
+        _migrate_analysis_row_safely(db, old_cached_key, new_key, new_stat.st_size, new_stat.st_mtime)
+        if old_cached_key != new_key:
             _migrate_acoustic_cache_path(old_cached_key, new_key)
             if isinstance(_ACOUSTIC_CACHE.get("fp_path_set"), set):
                 _ACOUSTIC_CACHE["fp_path_set"].discard(old_cached_key)
                 _ACOUSTIC_CACHE["fp_path_set"].discard(file_path)
                 _ACOUSTIC_CACHE["fp_path_set"].add(new_key)
-        analysis_row.file_size = new_stat.st_size
-        analysis_row.file_mtime = new_stat.st_mtime
 
     cache_row = (
         db.query(LooseTrackCache)
@@ -1438,6 +1438,322 @@ def apply_loose_track_identity(db: Session, file_path: str, artist: str, title: 
         "new_file_path": new_key,
         "artist": new_artist,
         "title": new_title,
+    }
+
+
+def _migrate_analysis_row_safely(
+    db: Session,
+    old_key: str,
+    new_key: str,
+    new_size: int,
+    new_mtime: float,
+) -> bool:
+    """
+    Safely migrate an AudioAnalysisCache row from `old_key` to `new_key` using direct SQL
+    (avoids SQLAlchemy primary-key mutation edge cases) while preserving AI structure,
+    downbeats, fingerprints, and any existing manual cues on `new_key`.
+    """
+    if old_key == new_key:
+        db.execute(
+            text(
+                "UPDATE audio_analysis_cache SET file_size = :sz, file_mtime = :mt "
+                "WHERE file_path = :ok"
+            ),
+            {"sz": new_size, "mt": new_mtime, "ok": old_key},
+        )
+        db.flush()
+        return True
+
+    old_row = db.query(AudioAnalysisCache).filter(AudioAnalysisCache.file_path == old_key).first()
+    if old_row is None:
+        return False
+
+    existing_target = db.query(AudioAnalysisCache).filter(AudioAnalysisCache.file_path == new_key).first()
+    if existing_target is not None:
+        # Merge valuable AI / fingerprint / analysis data from old_row onto existing_target
+        if old_row.ai_analyzed and not existing_target.ai_analyzed:
+            existing_target.ai_analyzed = True
+            existing_target.segments_json = old_row.segments_json or "[]"
+            existing_target.downbeats_json = old_row.downbeats_json or "[]"
+            if old_row.bpm is not None:
+                existing_target.bpm = old_row.bpm
+                existing_target.bpm_source = old_row.bpm_source or existing_target.bpm_source
+            if old_row.beat_offset_sec is not None:
+                existing_target.beat_offset_sec = old_row.beat_offset_sec
+            if existing_target.cue_source != "manual":
+                if old_row.mix_in_sec is not None:
+                    existing_target.mix_in_sec = old_row.mix_in_sec
+                if old_row.mix_out_sec is not None:
+                    existing_target.mix_out_sec = old_row.mix_out_sec
+                existing_target.cue_source = old_row.cue_source or "ai_allin1"
+        if old_row.audio_fingerprint and not existing_target.audio_fingerprint:
+            existing_target.audio_fingerprint = old_row.audio_fingerprint
+        if old_row.bpm is not None and existing_target.bpm is None:
+            existing_target.bpm = old_row.bpm
+            existing_target.bpm_source = old_row.bpm_source
+        if old_row.camelot_key and not existing_target.camelot_key:
+            existing_target.camelot_key = old_row.camelot_key
+            existing_target.musical_key = old_row.musical_key
+        if old_row.replaygain_db is not None and existing_target.replaygain_db is None:
+            existing_target.loudness_lufs = old_row.loudness_lufs
+            existing_target.replaygain_db = old_row.replaygain_db
+            existing_target.true_peak_db = old_row.true_peak_db
+        if old_row.is_transcode is not None and existing_target.is_transcode is None:
+            existing_target.is_transcode = old_row.is_transcode
+            existing_target.cutoff_khz = old_row.cutoff_khz
+        if old_row.peaks_json and old_row.peaks_json != "[]" and (not existing_target.peaks_json or existing_target.peaks_json == "[]"):
+            existing_target.peaks_json = old_row.peaks_json
+        existing_target.file_size = new_size
+        existing_target.file_mtime = new_mtime
+        db.delete(old_row)
+        db.flush()
+        return True
+
+    # No conflicting row at new_key -> atomic SQLite primary-key UPDATE
+    db.execute(
+        text(
+            "UPDATE audio_analysis_cache "
+            "SET file_path = :nk, file_size = :sz, file_mtime = :mt "
+            "WHERE file_path = :ok"
+        ),
+        {"nk": new_key, "sz": new_size, "mt": new_mtime, "ok": old_key},
+    )
+    db.flush()
+    db.expire_all()
+    return True
+
+
+_RELINK_LEADING_NUM_RE = re.compile(r"^(?:(?:cd|disc)?\s*\d{1,2}\s*[\-\._]\s*)?\d{1,3}\s*[\.\-_]\s+", re.IGNORECASE)
+_DUP_COUNTER_RE = re.compile(r"\s*\(\d+\)\s*$")
+
+
+def _extract_orphan_name_keys(old_file_path: str) -> tuple[str, str, str, str, set[str]]:
+    """Derive (ext, predicted_clean_filename_lower, norm_full_key, norm_base_key, tokens) from an orphaned path."""
+    p = Path(old_file_path)
+    ext = p.suffix.lower()
+    stem = _RELINK_LEADING_NUM_RE.sub("", p.stem).strip()
+    stem_no_dup = _DUP_COUNTER_RE.sub("", stem).strip()
+
+    if " - " in stem_no_dup:
+        old_artist, old_title = stem_no_dup.split(" - ", 1)
+    else:
+        old_artist, old_title = "", stem_no_dup
+
+    clean_a, clean_t = normalize_loose_track_naming(old_artist, old_title)
+    predicted_name = build_loose_track_filename(clean_a, clean_t, ext).lower()
+    full_key = normalize_text(f"{clean_a} {clean_t}")
+    base_title = _MIX_SUFFIX_RE.sub("", clean_t).strip()
+    base_key = normalize_text(f"{clean_a} {base_title}")
+    tokens = _meaningful_name_tokens(clean_a, clean_t)
+    return ext, predicted_name, full_key, base_key, tokens
+
+
+def relink_orphaned_analysis_cache(db: Session) -> dict[str, Any]:
+    """
+    Safely recover orphaned AudioAnalysisCache rows (e.g. AI Structure / BPM / Fingerprint
+    rows whose old file_path no longer exists on disk after Clean Names & Tags) and
+    re-link them to matching current Loose Tracks without re-scanning.
+    """
+    loose_dir = get_loose_tracks_dir(db)
+    if loose_dir.exists():
+        # Ensure LooseTrackCache is up to date with disk before matching
+        _load_or_update_loose_tracks_cached(db, loose_dir, force_rescan=False)
+
+    loose_rows = db.query(LooseTrackCache).all()
+    if not loose_rows:
+        return {"relinked": 0, "ai_relinked": 0, "orphans_checked": 0}
+
+    live_paths = {r.file_path for r in loose_rows}
+
+    # Find which live loose tracks already have AI analyzed
+    live_analysis = {
+        r[0]: bool(r[1])
+        for r in db.query(AudioAnalysisCache.file_path, AudioAnalysisCache.ai_analyzed)
+        .filter(AudioAnalysisCache.file_path.in_(live_paths))
+        .all()
+    }
+    unmatched_loose = [r for r in loose_rows if not live_analysis.get(r.file_path, False)]
+    if not unmatched_loose:
+        return {"relinked": 0, "ai_relinked": 0, "orphans_checked": 0}
+
+    # Fetch orphaned AudioAnalysisCache rows (prioritize ai_analyzed=True first!)
+    all_orphans = (
+        db.query(AudioAnalysisCache)
+        .filter(~AudioAnalysisCache.file_path.in_(live_paths))
+        .order_by(AudioAnalysisCache.ai_analyzed.desc())
+        .all()
+    )
+
+    orphans: list[AudioAnalysisCache] = []
+    for o in all_orphans:
+        if not o.ai_analyzed and not o.audio_fingerprint and o.bpm is None:
+            continue
+        # Only ever touch rows whose old file path truly no longer exists on disk
+        try:
+            if Path(o.file_path).exists():
+                continue
+        except OSError:
+            pass
+        orphans.append(o)
+
+    if not orphans:
+        return {"relinked": 0, "ai_relinked": 0, "orphans_checked": 0}
+
+    # Pre-index unmatched loose tracks for fast multi-pass matching
+    by_filename: dict[str, list[LooseTrackCache]] = defaultdict(list)
+    by_full_key: dict[tuple[str, str], list[LooseTrackCache]] = defaultdict(list)
+    by_base_key: dict[tuple[str, str], list[LooseTrackCache]] = defaultdict(list)
+    loose_tokens: dict[str, set[str]] = {}
+    loose_ext: dict[str, str] = {}
+
+    for lr in unmatched_loose:
+        ext = Path(lr.file_path).suffix.lower()
+        loose_ext[lr.file_path] = ext
+        by_filename[lr.file_name.lower()].append(lr)
+        # Also index without trailing " (2)" duplicate suffix
+        no_dup_name = _DUP_COUNTER_RE.sub("", Path(lr.file_name).stem).strip() + ext
+        if no_dup_name.lower() != lr.file_name.lower():
+            by_filename[no_dup_name.lower()].append(lr)
+        fk = normalize_text(f"{lr.artist} {lr.title}")
+        bk = lr.base_key or normalize_text(f"{lr.artist} {_MIX_SUFFIX_RE.sub('', lr.title).strip()}")
+        by_full_key[(ext, fk)].append(lr)
+        by_base_key[(ext, bk)].append(lr)
+        loose_tokens[lr.file_path] = _meaningful_name_tokens(lr.artist, lr.title)
+
+    claimed_loose: set[str] = set()
+    claimed_orphans: set[str] = set()
+    pairs: list[tuple[AudioAnalysisCache, LooseTrackCache]] = []
+
+    def _dur_ok(o: AudioAnalysisCache, lr: LooseTrackCache, tol: float) -> bool:
+        if (o.duration_sec or 0.0) > 5.0 and (lr.duration_sec or 0.0) > 5.0:
+            return abs(o.duration_sec - lr.duration_sec) <= tol
+        return True
+
+    def _best_candidate(o: AudioAnalysisCache, cands: list[LooseTrackCache], tol_dur: float) -> LooseTrackCache | None:
+        valid = [c for c in cands if c.file_path not in claimed_loose and _dur_ok(o, c, tol_dur)]
+        if not valid:
+            return None
+        if len(valid) == 1:
+            return valid[0]
+        # Disambiguate by smallest duration + file-size delta
+        valid.sort(
+            key=lambda c: (
+                abs((o.duration_sec or 0.0) - (c.duration_sec or 0.0)),
+                abs((o.file_size or 0) - (c.file_size or 0)),
+            )
+        )
+        return valid[0]
+
+    orphan_meta = {o.file_path: _extract_orphan_name_keys(o.file_path) for o in orphans}
+
+    # Pass 1: Exact predicted Clean Names & Tags filename + duration check (<= 3.0s)
+    for o in orphans:
+        ext, pred_name, _, _, _ = orphan_meta[o.file_path]
+        hit = _best_candidate(o, by_filename.get(pred_name, []), 3.0)
+        if hit is not None:
+            pairs.append((o, hit))
+            claimed_loose.add(hit.file_path)
+            claimed_orphans.add(o.file_path)
+
+    # Pass 2: Normalized full_key (Artist + Title incl. Mix) + same extension + duration <= 2.0s
+    for o in orphans:
+        if o.file_path in claimed_orphans:
+            continue
+        ext, _, fk, _, _ = orphan_meta[o.file_path]
+        hit = _best_candidate(o, by_full_key.get((ext, fk), []), 2.0)
+        if hit is not None:
+            pairs.append((o, hit))
+            claimed_loose.add(hit.file_path)
+            claimed_orphans.add(o.file_path)
+
+    # Pass 3: Base key + tight duration (<= 0.6s) + size within 3 MB (for stripped tags/cover)
+    for o in orphans:
+        if o.file_path in claimed_orphans:
+            continue
+        ext, _, _, bk, _ = orphan_meta[o.file_path]
+        cands = [
+            c
+            for c in by_base_key.get((ext, bk), [])
+            if c.file_path not in claimed_loose
+            and _dur_ok(o, c, 0.6)
+            and abs((o.file_size or 0) - (c.file_size or 0)) <= 3_500_000
+        ]
+        hit = _best_candidate(o, cands, 0.6)
+        if hit is not None:
+            pairs.append((o, hit))
+            claimed_loose.add(hit.file_path)
+            claimed_orphans.add(o.file_path)
+
+    # Pass 4: Token overlap (>= 65%) OR unique exact duration (<= 0.2s) + shared word + size <= 2 MB
+    remaining_loose = [lr for lr in unmatched_loose if lr.file_path not in claimed_loose]
+    for o in orphans:
+        if o.file_path in claimed_orphans:
+            continue
+        ext, _, _, _, o_toks = orphan_meta[o.file_path]
+        if not o_toks or (o.duration_sec or 0.0) <= 5.0:
+            continue
+        scored: list[tuple[float, LooseTrackCache]] = []
+        for lr in remaining_loose:
+            if lr.file_path in claimed_loose or loose_ext.get(lr.file_path) != ext:
+                continue
+            dur_diff = abs((o.duration_sec or 0.0) - (lr.duration_sec or 0.0))
+            if dur_diff > 0.6:
+                continue
+            size_diff = abs((o.file_size or 0) - (lr.file_size or 0))
+            if size_diff > 3_500_000:
+                continue
+            l_toks = loose_tokens.get(lr.file_path, set())
+            if not l_toks:
+                continue
+            overlap = len(o_toks & l_toks)
+            ratio = overlap / max(1, min(len(o_toks), len(l_toks)))
+            if ratio >= 0.65 or (dur_diff <= 0.2 and size_diff <= 1_000_000 and overlap >= 1):
+                scored.append((dur_diff + (1.0 - ratio), lr))
+        if len(scored) == 1:
+            hit = scored[0][1]
+            pairs.append((o, hit))
+            claimed_loose.add(hit.file_path)
+            claimed_orphans.add(o.file_path)
+
+    # Snapshot plain values BEFORE running SQL migrations (avoids ORM expiry during db.expire_all())
+    migration_plan = [
+        (o.file_path, bool(o.ai_analyzed), lr.file_path, lr.file_size, lr.file_mtime)
+        for o, lr in pairs
+    ]
+
+    relinked = 0
+    ai_relinked = 0
+    for old_p, was_ai, new_p, new_sz, new_mt in migration_plan:
+        try:
+            if _migrate_analysis_row_safely(db, old_p, new_p, new_sz, new_mt):
+                relinked += 1
+                if was_ai:
+                    ai_relinked += 1
+        except Exception as exc:
+            logger.warning("[Cache Relink] Failed re-linking %s -> %s: %s", old_p, new_p, exc)
+            db.rollback()
+
+    if relinked > 0:
+        db.add(
+            HistoryEvent(
+                event_type="retagged",
+                title=f"Recovered {relinked} cached track analysis row(s) ({ai_relinked} AI Structure)",
+                details="Automatically re-linked orphaned AudioAnalysisCache entries to renamed Loose Tracks.",
+            )
+        )
+        db.commit()
+        _invalidate_acoustic_cache()
+        logger.info(
+            "[Cache Relink] Successfully re-linked %d orphaned analysis row(s) (%d AI Structure) out of %d orphans.",
+            relinked,
+            ai_relinked,
+            len(orphans),
+        )
+
+    return {
+        "relinked": relinked,
+        "ai_relinked": ai_relinked,
+        "orphans_checked": len(orphans),
     }
 
 

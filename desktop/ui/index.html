@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Deckarr Desktop Player</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("deckarr_desktop_theme") || "asot";
+        document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="38" height="38">
+            <defs>
+              <linearGradient id="dRing" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" style="stop-color:var(--accent)"/>
+                <stop offset="100%" style="stop-color:var(--accent-2)"/>
+              </linearGradient>
+              <radialGradient id="dVinyl" cx="45%" cy="40%" r="58%">
+                <stop offset="0%" stop-color="#38445c"/>
+                <stop offset="55%" stop-color="#1b2333"/>
+                <stop offset="100%" stop-color="#141b28"/>
+              </radialGradient>
+            </defs>
+            <circle cx="32" cy="32" r="29.5" fill="url(#dVinyl)" stroke="url(#dRing)" stroke-width="2.6"/>
+            <circle cx="32" cy="32" r="25.8" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="1.6 3.5"/>
+            <circle cx="32" cy="32" r="21.5" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="0.8"/>
+            <circle cx="32" cy="32" r="11.5" fill="url(#dRing)" stroke="#ffffff" stroke-opacity="0.7" stroke-width="1.2"/>
+            <circle cx="32" cy="32" r="3.0" fill="#0b0f17" stroke="#ffffff" stroke-width="1.2"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Deckarr</div>
+          <div class="brand-sub">Desktop Player • Native WASAPI</div>
+        </div>
+      </div>
+
+      <button class="autodj-cta" id="btn-start-autodj">
+        <span>&#127911; Start Auto DJ</span>
+        <span class="pill-tag">NATIVE</span>
+      </button>
+
+      <nav class="nav-menu" id="nav-menu">
+        <div class="nav-label">Bibliotheek</div>
+        <button class="nav-item active" data-view="artist">
+          <span>&#128191;</span><span>Artist Albums</span>
+          <span class="nav-badge" id="badge-artist">0</span>
+        </button>
+        <button class="nav-item" data-view="mixed">
+          <span>&#127911;</span><span>Series (Mixed)</span>
+          <span class="nav-badge accent" id="badge-mixed">0</span>
+        </button>
+        <button class="nav-item" data-view="unmixed">
+          <span>&#127898;</span><span>Series (Unmixed)</span>
+          <span class="nav-badge" id="badge-unmixed">0</span>
+        </button>
+        <button class="nav-item" data-view="compilation">
+          <span>&#128230;</span><span>Compilations</span>
+          <span class="nav-badge" id="badge-comp">0</span>
+        </button>
+        <button class="nav-item" data-view="loose">
+          <span>&#127925;</span><span>Loose Tracks</span>
+          <span class="nav-badge" id="badge-loose">0</span>
+        </button>
+
+        <div class="nav-label" style="margin-top:14px;">Audio &amp; App</div>
+        <button class="nav-item" data-view="audio">
+          <span>&#128266;</span><span>Audio / DAC &amp; DSP</span>
+        </button>
+        <button class="nav-item" data-view="queue">
+          <span>&#128220;</span><span>Wachtrij</span>
+          <span class="nav-badge" id="badge-queue">0</span>
+        </button>
+        <button class="nav-item" data-view="server">
+          <span>&#128279;</span><span>Server &amp; Thema</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-card" id="sidebar-audio-card" title="Klik om Audio / DAC instellingen te openen">
+          <div class="status-card-top">
+            <span class="status-label">WASAPI Output</span>
+            <span class="bp-badge hidden" id="sidebar-bp-badge">BIT-PERFECT</span>
+          </div>
+          <div class="status-value" id="sidebar-device-name">Laden...</div>
+          <div class="status-sub" id="sidebar-format-label">—</div>
+        </div>
+        <div class="server-pill" id="sidebar-server-pill">
+          <span class="dot offline" id="server-dot"></span>
+          <span id="server-status-text">Niet verbonden</span>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">Deckarr Desktop Player</h1>
+          <p id="page-subtitle" class="muted">Verbonden met je TrueNAS Deckarr-server — native Windows WASAPI audio.</p>
+        </div>
+        <div class="topbar-actions" id="topbar-actions"></div>
+      </header>
+
+      <section class="view-container" id="view-container">
+        <div class="empty-state">Laden...</div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Native Dual-Deck TrackSense Player Bar -->
+  <footer class="player-bar" id="player-bar">
+    <div class="wave-row">
+      <span class="time-label" id="time-cur">0:00</span>
+      <div class="waveform-wrap" id="waveform-wrap" title="Klik om direct te springen (0 ms) • Shift+Klik = IN cue • Alt+Klik = OUT cue">
+        <canvas id="waveform-canvas"></canvas>
+        <div class="wave-tooltip hidden" id="wave-tooltip">0:00</div>
+      </div>
+      <span class="time-label" id="time-tot">0:00</span>
+    </div>
+
+    <div class="controls-row">
+      <div class="player-left">
+        <img id="player-cover" class="player-cover hidden" alt="" />
+        <div class="transport">
+          <button class="t-btn" id="btn-prev" title="Vorige track">&#9198;</button>
+          <button class="t-btn t-play" id="btn-play" title="Play / Pause (Spatie)">&#9654;</button>
+          <button class="t-btn" id="btn-next" title="Volgende track">&#9197;</button>
+        </div>
+        <div class="track-meta">
+          <div class="track-title" id="track-title">Geen track geladen</div>
+          <div class="track-badges">
+            <span class="badge accent" id="badge-bpm">— BPM</span>
+            <span class="badge purple hidden" id="badge-key"></span>
+            <span class="badge hidden" id="badge-src-fmt"></span>
+            <span class="badge bp hidden" id="badge-bitperfect">BIT-PERFECT</span>
+            <span class="muted small" id="queue-pos"></span>
+            <span class="mix-status hidden" id="mix-status"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="player-right">
+        <div class="meters" title="Live stereo uitgangspeaks (L/R) en True-Peak Limiter (GR)">
+          <div class="meter-row"><span>L</span><div class="meter-track"><div class="meter-fill" id="meter-l"></div></div></div>
+          <div class="meter-row"><span>R</span><div class="meter-track"><div class="meter-fill" id="meter-r"></div></div></div>
+          <div class="meter-gr" id="meter-gr">0.0 dBTP</div>
+        </div>
+
+        <button class="pill-btn cue-btn" id="btn-cue-in" title="Mix-IN cuepoint opslaan op server">[ IN</button>
+        <button class="pill-btn cue-btn" id="btn-cue-out" title="Mix-OUT cuepoint opslaan op server">OUT ]</button>
+        <button class="pill-btn mix-btn" id="btn-mix-now" title="Start sample-accurate beatlocked overgang naar de volgende track">&#127899; Mix Now</button>
+        <button class="pill-btn" id="btn-mode-pill" title="Open Audio / DAC &amp; Automix instellingen">Gapless</button>
+        <button class="t-btn" id="btn-mute" title="Dempen">&#128266;</button>
+        <input type="range" id="vol-slider" class="vol-slider" min="0" max="1" step="0.01" value="0.9" title="Volume" />
+      </div>
+    </div>
+  </footer>
+
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

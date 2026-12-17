@@ -1236,8 +1236,10 @@ def _run_loose_analysis_worker(requested_paths: list[str], force: bool) -> None:
                         row.file_size = res["file_size"]
                         row.file_mtime = res["file_mtime"]
                         row.duration_sec = res["duration_sec"]
-                        row.bpm = res["bpm"]
-                        row.bpm_source = res["bpm_source"]
+                        if not row.ai_analyzed or force:
+                            row.bpm = res["bpm"]
+                            row.bpm_source = res["bpm_source"]
+                            row.beat_offset_sec = res["beat_offset_sec"]
                         row.musical_key = res["musical_key"]
                         row.camelot_key = res["camelot_key"]
                         row.is_transcode = res["is_transcode"]
@@ -1245,9 +1247,9 @@ def _run_loose_analysis_worker(requested_paths: list[str], force: bool) -> None:
                         row.loudness_lufs = res["loudness_lufs"]
                         row.replaygain_db = res["replaygain_db"]
                         row.true_peak_db = res["true_peak_db"]
-                        row.beat_offset_sec = res["beat_offset_sec"]
-                        row.mix_in_sec = res["mix_in_sec"]
-                        row.mix_out_sec = res["mix_out_sec"]
+                        if row.cue_source != "manual" and (not row.ai_analyzed or force):
+                            row.mix_in_sec = res["mix_in_sec"]
+                            row.mix_out_sec = res["mix_out_sec"]
                         row.peaks_json = json.dumps(res["peaks"])
                         pending_commits += 1
                         with _analysis_lock:

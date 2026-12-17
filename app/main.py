@@ -5,14 +5,16 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
 from app.config import config
-from app.database import init_db
+from app.database import db_session, init_db
 from app.routers import activity, filesystem, loose_tracks, releases, series, settings
 from app.services.log_buffer import setup_deckarr_logging
+from app.services.loose_tracks import relink_orphaned_analysis_cache
 from app.services.scheduler import start_scheduler, stop_scheduler
 
 logging.basicConfig(
@@ -27,6 +29,11 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    try:
+        with db_session() as db:
+            relink_orphaned_analysis_cache(db)
+    except Exception:
+        logging.getLogger(__name__).exception("Startup orphaned analysis cache relink failed")
     start_scheduler()
     try:
         yield
@@ -39,6 +46,15 @@ app = FastAPI(
     description="Series, Compilation & Electronic Artist *arr manager with Mixed/Unmixed tracking and Loose Tracks curation",
     version=__version__,
     lifespan=lifespan,
+)
+
+# Allow Deckarr Desktop Player (Tauri WebView) and local LAN clients to talk to the API & load covers
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 app.include_router(series.router)
