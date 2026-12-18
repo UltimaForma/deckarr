@@ -37,6 +37,8 @@
     seriesList: [],
     looseTracks: [],
     looseLoaded: false,
+    looseLoading: false,
+    looseError: "",
     searchQuery: "",
     looseBpmMin: "",
     looseBpmMax: "",
@@ -216,17 +218,30 @@
       toast(`Kon bibliotheek niet laden: ${err}`, "error");
     }
 
-    // Fetch loose track count in background
-    api("/api/loose-tracks/report")
-      .then((rep) => {
-        appState.looseTracks = (rep && rep.tracks) || [];
-        appState.looseLoaded = true;
-        document.getElementById("badge-loose").textContent = String(appState.looseTracks.length);
-        if (appState.activeView === "loose") renderCurrentView();
-      })
-      .catch(() => {});
+    // Fetch loose tracks in background (with proper retry/error state)
+    loadLooseTracks(true);
 
     renderCurrentView();
+  }
+
+  async function loadLooseTracks(force = false) {
+    if (appState.looseLoading) return;
+    if (appState.looseLoaded && !force) return;
+    appState.looseLoading = true;
+    appState.looseError = "";
+    if (appState.activeView === "loose") renderCurrentView();
+    try {
+      const rep = await api("/api/loose-tracks/report");
+      appState.looseTracks = (rep && rep.tracks) || [];
+      appState.looseLoaded = true;
+      appState.looseError = "";
+      document.getElementById("badge-loose").textContent = String(appState.looseTracks.length);
+    } catch (err) {
+      appState.looseError = String(err || "Kon Loose Tracks niet ophalen.");
+    } finally {
+      appState.looseLoading = false;
+      if (appState.activeView === "loose") renderCurrentView();
+    }
   }
 
   // === Native Audio Engine Playback & Queue ===
@@ -641,41 +656,45 @@
     return snapped.filter((s) => s.end > s.start + 0.05);
   }
 
-  function computePhrasePhase(bassDbs, segs) {
-    if (!Array.isArray(bassDbs) || bassDbs.length < 4 || !Array.isArray(segs) || segs.length < 2) {
-      return 0;
-    }
-    const barEst = (bassDbs[bassDbs.length - 1] - bassDbs[0]) / Math.max(1, bassDbs.length - 1);
-    const tol = Math.min(1.35, Math.max(0.45, barEst * 0.55));
-    const votes = [0, 0, 0, 0];
-
-    for (let s = 1; s < segs.length; s++) {
-      const boundary = segs[s].start;
-      let bestIdx = -1;
-      let bestDist = Infinity;
-      for (let i = 0; i < bassDbs.length; i++) {
-        const d = Math.abs(bassDbs[i] - boundary);
-        if (d < bestDist) {
-          bestDist = d;
-          bestIdx = i;
-        }
-      }
-      if (bestIdx >= 0 && bestDist <= tol) {
-        const lbl = (segs[s].label || "").toLowerCase();
-        const weight = (lbl === "chorus" || lbl === "inst" || lbl === "drop" || lbl === "outro") ? 2 : 1;
-        votes[bestIdx % 4] += weight;
-      }
+  function computePhraseFlags(bassDbs, segs) {
+    const n = Array.isArray(bassDbs) ? bassDbs.length : 0;
+    const flags = new Array(n).fill(false);
+    if (n === 0) return flags;
+    if (!Array.isArray(segs) || !segs.length) {
+      for (let i = 0; i < n; i++) flags[i] = (i % 4) === 0;
+      return flags;
     }
 
-    let bestPhase = 0;
-    let bestVotes = 0;
-    for (let p = 0; p < 4; p++) {
-      if (votes[p] > bestVotes) {
-        bestVotes = votes[p];
-        bestPhase = p;
+    // Map each downbeat to its enclosing TrackSense section so every section starts cleanly on Bar 0
+    // (automatically self-heals if AI drops/adds a bar inside a beatless breakdown!).
+    const segOfDb = new Array(n).fill(0);
+    let sIdx = 0;
+    for (let i = 0; i < n; i++) {
+      const t = bassDbs[i];
+      while (sIdx < segs.length - 1 && t >= segs[sIdx + 1].start - 0.08) {
+        sIdx++;
+      }
+      segOfDb[i] = sIdx;
+    }
+
+    // Find first downbeat index of each section
+    const firstDbOfSeg = new Map();
+    for (let i = 0; i < n; i++) {
+      if (!firstDbOfSeg.has(segOfDb[i])) firstDbOfSeg.set(segOfDb[i], i);
+    }
+
+    const secondSegStart = firstDbOfSeg.has(1) ? firstDbOfSeg.get(1) : null;
+    for (let i = 0; i < n; i++) {
+      const s = segOfDb[i];
+      if (s === 0 && secondSegStart !== null) {
+        // Count backward from section 1 so Intro 4-bar phrases lead seamlessly into Groove/Drop
+        flags[i] = ((secondSegStart - i) % 4) === 0;
+      } else {
+        const startIdx = firstDbOfSeg.get(s) ?? 0;
+        flags[i] = ((i - startIdx) % 4) === 0;
       }
     }
-    return bestPhase;
+    return flags;
   }
 
   function drawWaveform() {
@@ -714,7 +733,7 @@
     const filteredSegs = dur > 0 ? rawSegs.filter((s) => s && s.end > s.start && SEG_PALETTE[(s.label || "").toLowerCase()]) : [];
     const segs = snapSegmentsToDownbeats(filteredSegs, bassDbs);
     const hasTrackSense = segs.length > 0;
-    const phrasePhase = computePhrasePhase(bassDbs, segs);
+    const phraseFlags = computePhraseFlags(bassDbs, segs);
     const pxAt = (sec) => Math.round((sec / dur) * w);
 
     // Deep dark studio lane behind TrackSense waveforms so Drop / Break / Buildup colors pop sharply
@@ -811,7 +830,7 @@
       const pxPerBar = (w / dur) * ((bassDbs[bassDbs.length - 1] - bassDbs[0]) / Math.max(1, bassDbs.length - 1));
       const drawEveryBar = pxPerBar >= 5.5;
       for (let i = 0; i < bassDbs.length; i++) {
-        const isPhrase = (i % 4) === phrasePhase;
+        const isPhrase = phraseFlags[i];
         if (!isPhrase && !drawEveryBar) continue;
         const bx = pxAt(bassDbs[i]);
         if (bx <= 1 || bx >= w - 1) continue;
@@ -1298,6 +1317,10 @@
       playQueue(q, 0);
     };
 
+    if (!appState.looseLoaded && !appState.looseLoading && !appState.looseError) {
+      loadLooseTracks(false);
+    }
+
     paintLooseTable(container);
   }
 
@@ -1323,6 +1346,17 @@
   function paintLooseTable(container) {
     const list = getFilteredLoose();
     if (!appState.looseLoaded) {
+      if (appState.looseError && !appState.looseLoading) {
+        container.innerHTML = `
+          <div class="empty-state">
+            <div style="margin-bottom:10px;">Kon Loose Tracks niet laden: ${esc(appState.looseError)}</div>
+            <button class="btn btn-primary" id="btn-retry-loose">&#128260; Opnieuw proberen</button>
+          </div>
+        `;
+        const retryBtn = document.getElementById("btn-retry-loose");
+        if (retryBtn) retryBtn.onclick = () => loadLooseTracks(true);
+        return;
+      }
       container.innerHTML = `<div class="empty-state">Loose Tracks laden...</div>`;
       return;
     }

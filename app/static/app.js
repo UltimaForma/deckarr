@@ -624,32 +624,31 @@ function drawWaveform() {
   }
   const hasTrackSense = segs.length > 0 && !playerState.cueChapters.length;
 
-  let phrasePhase = 0;
-  if (hasTrackSense && bassDbs.length >= 4 && segs.length >= 2) {
-    const barEst = (bassDbs[bassDbs.length - 1] - bassDbs[0]) / Math.max(1, bassDbs.length - 1);
-    const tol = Math.min(1.35, Math.max(0.45, barEst * 0.55));
-    const votes = [0, 0, 0, 0];
-    for (let s = 1; s < segs.length; s++) {
-      const boundary = segs[s].start;
-      let bestIdx = -1;
-      let bestDist = Infinity;
+  const phraseFlags = new Array(bassDbs.length).fill(false);
+  if (bassDbs.length > 0) {
+    if (!hasTrackSense) {
+      for (let i = 0; i < bassDbs.length; i++) phraseFlags[i] = (i % 4) === 0;
+    } else {
+      const segOfDb = new Array(bassDbs.length).fill(0);
+      let sIdx = 0;
       for (let i = 0; i < bassDbs.length; i++) {
-        const d = Math.abs(bassDbs[i] - boundary);
-        if (d < bestDist) {
-          bestDist = d;
-          bestIdx = i;
+        const t = bassDbs[i];
+        while (sIdx < segs.length - 1 && t >= segs[sIdx + 1].start - 0.08) sIdx++;
+        segOfDb[i] = sIdx;
+      }
+      const firstDbOfSeg = new Map();
+      for (let i = 0; i < bassDbs.length; i++) {
+        if (!firstDbOfSeg.has(segOfDb[i])) firstDbOfSeg.set(segOfDb[i], i);
+      }
+      const secondSegStart = firstDbOfSeg.has(1) ? firstDbOfSeg.get(1) : null;
+      for (let i = 0; i < bassDbs.length; i++) {
+        const s = segOfDb[i];
+        if (s === 0 && secondSegStart !== null) {
+          phraseFlags[i] = ((secondSegStart - i) % 4) === 0;
+        } else {
+          const startIdx = firstDbOfSeg.get(s) ?? 0;
+          phraseFlags[i] = ((i - startIdx) % 4) === 0;
         }
-      }
-      if (bestIdx >= 0 && bestDist <= tol) {
-        const weight = (segs[s].label === "chorus" || segs[s].label === "inst" || segs[s].label === "outro") ? 2 : 1;
-        votes[bestIdx % 4] += weight;
-      }
-    }
-    let bestVotes = 0;
-    for (let p = 0; p < 4; p++) {
-      if (votes[p] > bestVotes) {
-        bestVotes = votes[p];
-        phrasePhase = p;
       }
     }
   }
@@ -749,7 +748,7 @@ function drawWaveform() {
     const pxPerBar = (w / dur) * ((bassDbs[bassDbs.length - 1] - bassDbs[0]) / Math.max(1, bassDbs.length - 1));
     const drawEveryBar = pxPerBar >= 5.5;
     for (let i = 0; i < bassDbs.length; i++) {
-      const isPhrase = (i % 4) === phrasePhase;
+      const isPhrase = phraseFlags[i];
       if (!isPhrase && !drawEveryBar) continue;
       const bx = pxAt(bassDbs[i]);
       if (bx <= 1 || bx >= w - 1) continue;

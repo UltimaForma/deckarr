@@ -1,4 +1,4 @@
-# Deckarr v2.10.2
+# Deckarr v2.10.3
 
 **Deckarr** is a self-hosted `*arr` music manager and Dual-Deck AI DJ player built specifically for **trance, techno & electronic music**: Mix Series (**Mixed + Unmixed**), Compilations, Artist Albums, **Loose Tracks** curation with Chromaprint duplicate detection, **AI TrackSense structure analysis**, **Multi-Style DJ Automix**, and a **DJ Transition Brain**.
 

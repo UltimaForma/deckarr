@@ -15,6 +15,12 @@
 ### 💻 Windows Desktop Player (Hybrid "Plex + Plexamp" Model)
 - [ ] **Phase 3 — Expandable Dual-Deck DJ Mode & Hardware:** Switch with 1 click from listening player to full Dual-Deck DJ view (stacked waveforms, EQ/faders), 4-channel **Master + Headphone Cue** routing, and **USB-MIDI** controller support (including a ready-to-use mapping for Pioneer/AlphaTheta **DDJ-FLX4**).
 
+## Completed in v2.10.3
+- [x] **Per-section self-healing 4-bar phrase grid (`desktop/ui/app.js`, `app/static/app.js`):**
+  - Replaced global 4-bar phase modulo with per-section phrase resets (`computePhraseFlags`): every TrackSense section (`Intro`, `Groove`, `Buildup`, `Drop`, `Break`, `Outro`) starts cleanly on Bar 0 (and `Intro` counts backwards into the next section), so even if AI drops/adds a bar inside a beatless breakdown, every single section boundary stays 0 px locked across the entire track.
+- [x] **Reliable Loose Tracks loading in Desktop Player (`desktop/ui/app.js`, `desktop/src-tauri/src/lib.rs`):**
+  - Increased the Desktop HTTP client timeout from 30 s to 120 s for cold NAS/large Loose Tracks scans, replaced the silent `.catch(() => {})` failure handler with automatic retry when opening Loose Tracks, and added an explicit error state with a **Retry** button so the tab never stalls on *"Loose Tracks laden..."*.
+
 ## Completed in v2.10.2
 - [x] **Pixel-locked TrackSense section boxes & 4-bar phrase gridlines (`dj_cues.py`, `ai_structure.py`, `audio_analyzer.py`, `desktop/ui/app.js`, `app/static/app.js`):**
   - Added `snap_segments_to_downbeats()` to snap AI section boundaries cleanly onto exact Bar-1 `downbeats[]` (both on new AI scans and dynamically on cached `/api/audio/analyze` responses, so already-analyzed tracks align immediately without rescanning).

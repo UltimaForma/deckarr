@@ -275,7 +275,7 @@ pub fn run() {
     let engine = Arc::new(NativeAudioEngine::new());
     let http = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(120))
         .build()
         .expect("Failed creating HTTP client");
 
