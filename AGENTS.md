@@ -46,7 +46,7 @@ Deckarr is a self-hosted electronic music `*arr` manager (mix series, compilatio
 Whenever making code changes for a new version:
 1. **Version bump:** Update `__version__` in `app/__init__.py`.
 2. **Cache busting:** Update `?v=X.Y.Z` on `styles.css`, `audio_engine.js`, and `app.js` in `app/static/index.html` to match `__version__`.
-3. **Docs & Roadmap:** Update the version header (and feature summary when relevant) in `README.md`, and move completed items in `TODO.md` into a `## Afgerond in vX.Y.Z` section.
+3. **Docs & Roadmap:** Update the version header (and feature summary when relevant) in `README.md`, and move completed items in `TODO.md` into a `## Completed in vX.Y.Z` section.
 4. **Verification:** Run `node --check` on modified JS files (`app/static/audio_engine.js`, `app/static/app.js`) and `python -m py_compile` on modified Python files before finishing (check `%LOCALAPPDATA%\Programs\Python\Python314\python.exe` and `C:\Program Files\nodejs\node.exe` if not yet on `PATH`).
 5. **Git commit & push:** After verification and a quick privacy check (no personal data, LAN IPs, keys, or local user paths), stage and commit the changes locally with a clear summary (e.g. `vX.Y.Z: short summary of changes`) and run `git push` (asking for approval when prompted). If Git CLI is unavailable, provide the ready-to-paste GitHub Desktop Summary as fallback.
 6. **Deployment reminder:** Pushing to `main` automatically builds and publishes `ghcr.io/ultimaforma/deckarr:latest` (and `:X.Y.Z`) via GitHub Actions (`.github/workflows/docker-publish.yml`). Briefly remind the user:

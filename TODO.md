@@ -1,101 +1,101 @@
 # Deckarr — Roadmap & Changelog Notes
 
-## Openstaande aanpassingen (To-Do)
+## Upcoming Features (To-Do)
 
-### 🎧 Live DJ & Mix-beleving
-- [ ] **Dual-Deck Stacked Waveforms tijdens overgang:** Zodra een DJ-overgang start, Deck B direct onder Deck A tonen op de TrackSense-wavebar (djay Pro 6-stijl) zodat beide secties en de Bass-Swap / Echo Out live zichtbaar zijn.
-- [ ] **"Up Next" Queue & Live DJ-suggesties:** Uitklapbaar paneel naast de player met de komende Auto-DJ tracks (herschikken/overslaan) + Top 5 best passende volgende tracks (Camelot Key + BPM + DJ Transition Brain).
-- [ ] **Energy-score (1–10) & DJ Set Arc:** Automatische Energy-level per track (zoals Mixed In Key) + instelbaar set-verloop bij Auto-DJ (*Warm-Up*, *Peak-Time*, *Golfbeweging*, *Afterhours*).
-- [ ] **Live Mix Opnemen (`🔴 Rec Mix` + `.cue` tracklist):** Auto-DJ sessie opnemen als doorlopende mix met automatische `.cue` timestamps voor in de auto of Plexamp.
+### 🎧 Live DJ & Mixing Experience
+- [ ] **Dual-Deck Stacked Waveforms during Transitions:** As soon as a DJ transition begins, display Deck B directly underneath Deck A on the TrackSense wavebar (djay Pro 6-style) so both track sections and live Bass-Swap / Echo Out automation are visible together.
+- [ ] **"Up Next" Queue & Live DJ Suggestions:** Expandable panel next to the player showing upcoming Auto-DJ tracks (reorder/skip) + Top 5 best-matching next tracks (Camelot Key + BPM + DJ Transition Brain).
+- [ ] **Energy Score (1–10) & DJ Set Arc:** Automatic energy level per track (like Mixed In Key) + configurable set progression for Auto-DJ (*Warm-Up*, *Peak-Time*, *Wave*, *Afterhours*).
+- [ ] **Live Mix Recording (`🔴 Rec Mix` + `.cue` Tracklist):** Record an Auto-DJ session as a continuous mix with automatic `.cue` timestamps for playback in the car or Plexamp.
 
-### 🎵 Bibliotheek, Export & Bediening
-- [ ] **"Start DJ Radio vanaf deze track" & Smart Crates:** Met 1 klik een harmonische DJ-set starten vanaf elk nummer + opgeslagen slimme filter-crates (BPM/Key/Jaar/FLAC/AI).
-- [ ] **Rekordbox XML & M3U8 Exporteren:** Alle berekende BPM, Camelot Keys, AI-downbeats en IN/OUT cuepoints exporteren naar `rekordbox.xml` / `.m3u8`.
+### 🎵 Library, Export & Controls
+- [ ] **"Start DJ Radio from this Track" & Smart Crates:** Launch a harmonic DJ set with 1 click from any track + saved smart filter crates (BPM/Key/Year/FLAC/AI).
+- [ ] **Rekordbox XML & M3U8 Export:** Export all analyzed BPMs, Camelot Keys, AI downbeats, and IN/OUT cuepoints to `rekordbox.xml` / `.m3u8`.
 
-### 💻 Windows Desktop Player (Hybride "Plex + Plexamp"-model)
-- [ ] **Fase 3 — Uitklapbare Dual-Deck DJ-modus & Hardware:** Met 1 klik schakelen van luister-player naar volledige Dual-Deck DJ-weergave (stacked waveforms, EQ/faders), 4-kanaals **Master + Koptelefoon-Cue** routing, en **USB-MIDI** ondersteuning (met o.a. kant-en-klare mapping voor een Pioneer/AlphaTheta **DDJ-FLX4**).
+### 💻 Windows Desktop Player (Hybrid "Plex + Plexamp" Model)
+- [ ] **Phase 3 — Expandable Dual-Deck DJ Mode & Hardware:** Switch with 1 click from listening player to full Dual-Deck DJ view (stacked waveforms, EQ/faders), 4-channel **Master + Headphone Cue** routing, and **USB-MIDI** controller support (including a ready-to-use mapping for Pioneer/AlphaTheta **DDJ-FLX4**).
 
-## Afgerond in v2.10.1
-- [x] **Automatisch herstel van losgeraakte AI-scans (`relink_orphaned_analysis_cache` in `loose_tracks.py`, `main.py`):**
-  - Koppelt bij opstarten (en via `POST /api/loose-tracks/relink-cache`) wees-rijen uit `audio_analysis_cache` (zoals AI Structure-scans waarvan de bestandsnaam door *Clean Names & Tags* veranderde) automatisch en veilig terug op basis van genormaliseerde bestandsnaam + exacte speelduur (`duration_sec`), zodat reeds gescande tracks niet opnieuw geanalyseerd hoeven te worden.
-- [x] **Bulletproof cache-migratie & SQLite stabiliteit (`loose_tracks.py`, `database.py`, `audio_analyzer.py`, `artwork.py`, `releases.py`):**
-  - `PRAGMA busy_timeout=30000` toegevoegd tegen `database is locked` tijdens grote `Clean Names & Tags`-batches.
-  - Atomaire SQL-migratie (`_migrate_analysis_row_safely`) met terugdraai-beveiliging als een DB-commit faalt na hernoemen op schijf, plus automatische `file_size`/`file_mtime`-sync na *Write BPM/Key* en *Fetch Covers* en bescherming tegen het overschrijven van AI-downbeats/cues bij een BPM/Key-herscan.
-- [x] **Deckarr Desktop Player — 0,000 ms sample-exacte Gapless & directe preload (`desktop/`):**
-  - Deck B wordt nu al na 1,5 s op de achtergrond voorgeladen (FLAC-decode parallel aan `/api/audio/analyze`) en schakelt bij `Gapless`, `Direct` en *Mixed albums* op exact dezelfde sample (0,000 ms) over naar Deck B.
+## Completed in v2.10.1
+- [x] **Automatic recovery of orphaned AI scans (`relink_orphaned_analysis_cache` in `loose_tracks.py`, `main.py`):**
+  - Automatically and safely relinks orphaned `audio_analysis_cache` rows on startup (and via `POST /api/loose-tracks/relink-cache`)—such as AI Structure scans whose filename changed during *Clean Names & Tags*—matching on normalized filename + exact track duration (`duration_sec`), avoiding redundant re-analysis.
+- [x] **Bulletproof cache migration & SQLite stability (`loose_tracks.py`, `database.py`, `audio_analyzer.py`, `artwork.py`, `releases.py`):**
+  - Added `PRAGMA busy_timeout=30000` to prevent `database is locked` errors during large *Clean Names & Tags* batches.
+  - Atomic SQL migration (`_migrate_analysis_row_safely`) with rollback safety if a DB commit fails after renaming on disk, automatic `file_size`/`file_mtime` sync after *Write BPM/Key* and *Fetch Covers*, and protection against overwriting AI downbeats/cues during a BPM/Key rescan.
+- [x] **Deckarr Desktop Player — 0.000 ms sample-accurate Gapless & early preload (`desktop/`):**
+  - Deck B now preloads in the background after 1.5 s (FLAC decoding in parallel with `/api/audio/analyze`) and transitions at the exact sample boundary (0.000 ms) for `Gapless`, `Direct`, and *Mixed albums*.
 
-## Afgerond in v2.10.0
-- [x] **Fase 2 — Deckarr Desktop Player v1 (`desktop/`, Tauri v2 + Rust Native Audio Engine):**
-  - **Native Windows WASAPI Shared & Exclusive (Bit-Perfect):** Directe apparaat-selectie (koptelefoon / USB-DAC / versterker), automatische native sample-rate switching in Exclusive-modus (24-bit/32-bit/16-bit) en heldere `BIT-PERFECT` status-indicator met veilige fallback naar Shared.
-  - **64-bit Float Audio Engine & Zero-Clipping Limiter (`audio/dsp.rs`, `audio/decoder.rs`):** Lossless in-memory FLAC/MP3/WAV/M4A/OGG decoding via Symphonia, 10-band EQ met automatische headroom-guard, Bauer Headphone Crossfeed, EBU R128 ReplayGain (`-1.0 dBTP`), en een **5 ms Lookahead 4× True-Peak Brickwall Limiter (`-0.3 dBTP`)** met live L/R Peak & Limiter GR meters.
-  - **Sample-Accurate Dual-Deck DJ Automix (`audio/engine.rs`):** 0 ms Gapless (ook automatisch voor Mixed albums), Smooth Crossfade en sample-nauwkeurige Beatgrid Phase-Lock DJ overgangen (`Smart Auto`, `Bass-Swap`, `Echo Out`, `Filter Blend`, `Drop-Swap`, `Breakdown Wash`) + 1-klik Infinite Auto-DJ.
-  - **Plexamp-stijl Desktop UI & Windows OS-integratie (`desktop/ui/`, `media.rs`, `lib.rs`):** Bibliotheek-browser (Artist Albums, Series Mixed/Unmixed, Compilations, Loose Tracks), TrackSense AI-waveform met directe cuepoint-opslag op de server, System Tray voor achtergrondspelen en native Windows SMTC hardware-mediatoetsen.
-- [x] **Server CORS ondersteuning (`app/main.py`):** Stelt Deckarr Desktop Player en lokale LAN-clients in staat om probleemloos API-data en albumhoezen op te halen.
+## Completed in v2.10.0
+- [x] **Phase 2 — Deckarr Desktop Player v1 (`desktop/`, Tauri v2 + Rust Native Audio Engine):**
+  - **Native Windows WASAPI Shared & Exclusive (Bit-Perfect):** Direct device selection (headphones / USB DAC / amp), automatic native sample-rate switching in Exclusive mode (24-bit/32-bit/16-bit), and a clear `BIT-PERFECT` status indicator with safe fallback to Shared mode.
+  - **64-bit Float Audio Engine & Zero-Clipping Limiter (`audio/dsp.rs`, `audio/decoder.rs`):** Lossless in-memory FLAC/MP3/WAV/M4A/OGG decoding via Symphonia, 10-band EQ with automatic headroom guard, Bauer Headphone Crossfeed, EBU R128 ReplayGain (`-1.0 dBTP`), and a **5 ms Lookahead 4× True-Peak Brickwall Limiter (`-0.3 dBTP`)** with live L/R Peak & Limiter GR meters.
+  - **Sample-Accurate Dual-Deck DJ Automix (`audio/engine.rs`):** 0 ms Gapless (including automatic support for Mixed albums), Smooth Crossfade, and sample-accurate Beatgrid Phase-Lock DJ transitions (`Smart Auto`, `Bass-Swap`, `Echo Out`, `Filter Blend`, `Drop-Swap`, `Breakdown Wash`) + 1-click Infinite Auto-DJ.
+  - **Plexamp-Style Desktop UI & Windows OS Integration (`desktop/ui/`, `media.rs`, `lib.rs`):** Library browser (Artist Albums, Series Mixed/Unmixed, Compilations, Loose Tracks), TrackSense AI waveform with direct server cuepoint saving, System Tray background playback, and native Windows SMTC hardware media keys.
+- [x] **Server CORS Support (`app/main.py`):** Enables Deckarr Desktop Player and local LAN clients to fetch API data and album artwork seamlessly.
 
-## Afgerond in v2.9.2
+## Completed in v2.9.2
 - [x] **Zero-Clipping Master Audio Engine (`audio_engine.js`):**
-  - 4× oversampled zero-latency **True-Peak Soft-Clipper (`WaveShaperNode`)** met `-0.3 dBFS` ceiling (100% bit-transparant lineair onder `-1.4 dBFS`), die snelle kick-transients opvangt vóór de Windows audio-mixer (ook tijdens Direct Bypass en 2-deck overgangen).
-  - Snellere safety-limiter (`0.5 ms` attack, `-2.0 dB` threshold, `20:1`), `-1.2 dB` master mix-headroom tijdens DSP/Automix/Crossfade, gebalanceerde Echo/Reverb FX-returns, automatische EQ-boost preamp-bescherming, en EBU R128 `-1.0 dBTP` ReplayGain ceiling (+ veilige `-2.0` / `-3.5 dB` voorlopige trim op nog niet geanalyseerde tracks).
+  - 4× oversampled zero-latency **True-Peak Soft-Clipper (`WaveShaperNode`)** with `-0.3 dBFS` ceiling (100% bit-transparent linear below `-1.4 dBFS`), catching fast kick transients before the OS audio mixer (including during Direct Bypass and 2-deck transitions).
+  - Faster safety limiter (`0.5 ms` attack, `-2.0 dB` threshold, `20:1`), `-1.2 dB` master mix headroom during DSP/Automix/Crossfade, balanced Echo/Reverb FX returns, automatic EQ-boost preamp protection, and EBU R128 `-1.0 dBTP` ReplayGain ceiling (+ safe `-2.0` / `-3.5 dB` provisional trim for unanalyzed tracks).
 - [x] **Media Session API & Track Artwork (`app.js`, `loose_tracks.py`):**
-  - Volledige ondersteuning voor toetsenbord-mediatoetsen, Bluetooth-koptelefoon en Windows/telefoon lockscreen (Play/Pause, Vorige/Volgende incl. Auto-DJ & CUE-chapters, Scrubben/Seek ±10s, live voortgangsbalk).
-  - Nieuw endpoint `/api/audio/artwork` leest automatisch embedded albumhoezen uit FLAC/MP3/M4A (ook bij Loose Tracks!) of `cover.jpg`/`folder.jpg` met PNG-fallback.
-- [x] **PWA Desktop-venster (`manifest.webmanifest`, `sw.js`, `icon-192.png`, `icon-512.png`, `main.py`, `index.html`):**
-  - Installeerbaar via Chrome/Edge als los Windows-venster met eigen Deckarr taakbalk-icoon, met een veilige pass-through service worker die `/api/` en streaming FLAC Range-requests nooit stoort.
+  - Full support for keyboard media keys, Bluetooth headphones, and Windows/mobile lockscreen controls (Play/Pause, Previous/Next incl. Auto-DJ & CUE chapters, Seek ±10s, live progress bar).
+  - New `/api/audio/artwork` endpoint automatically extracts embedded cover art from FLAC/MP3/M4A (including Loose Tracks) or `cover.jpg`/`folder.jpg` with PNG fallback.
+- [x] **PWA Desktop Window (`manifest.webmanifest`, `sw.js`, `icon-192.png`, `icon-512.png`, `main.py`, `index.html`):**
+  - Installable via Chrome/Edge as a standalone desktop window with its own Deckarr taskbar icon, backed by a safe pass-through service worker that never interferes with `/api/` or streaming FLAC Range requests.
 
-## Afgerond in v2.9.1
+## Completed in v2.9.1
 - [x] **Silent Pre-Roll Glide-Lock & Silky Pioneer DJM Transitions (`audio_engine.js`):**
-  - Verwijderde de destructieve HTTP FLAC-seek op 55 ms én het 120 ms WSOLA-gestotter: Deck B start nu ~2,2 s vóór het mixpunt **volledig gemute**, warmt Chrome's FLAC-decoder & WSOLA op en glijdt met een stille tempobeweging naar exact **0 ms Beatlock** *voordat* de fader opengaat — daarna blijft `playbackRate` rotsvast staan (alleen elke 1,6 s een onhoorbare drift-check met ±20 ms deadband).
-  - Bulletproof `_buildCleanBeatgrid`: kruiscontroleert AI `downbeats[]` tegen `meta.bpm` (vangt half-time / double-time / 3/4 / overgeslagen maten af) en neemt ook Deck A's actieve `playbackRate` mee.
-  - Zijdezachte Pioneer DJM Equal-Power S-curves, warmere filter-Q (`0.85`), 2-beat bass-swap op een exacte maatgrens, zachte mid-dip tegen limiter-pompen, en rustige 12-seconden pitch-recovery zonder klikken of harde cuts.
+  - Removed the destructive 55 ms HTTP FLAC seek and 120 ms WSOLA stutter: Deck B now starts ~2.2 s before the mix point **completely muted**, warms up Chrome's FLAC decoder & WSOLA, and glides silently into exact **0 ms Beatlock** *before* the fader opens—after which `playbackRate` stays rock-steady (only an inaudible drift check every 1.6 s with a ±20 ms deadband).
+  - Bulletproof `_buildCleanBeatgrid`: cross-checks AI `downbeats[]` against `meta.bpm` (catching half-time / double-time / 3/4 / skipped bars) and accounts for Deck A's active `playbackRate`.
+  - Silky Pioneer DJM Equal-Power S-curves, warmer filter Q (`0.85`), 2-beat bass-swap on an exact bar boundary, subtle mid-dip to prevent limiter pumping, and smooth 12-second pitch recovery without clicks or harsh cuts.
 
-## Afgerond in v2.9.0
+## Completed in v2.9.0
 - [x] **Pro Beatgrid PLL Beatmatch Engine (`audio_engine.js`):**
-  - Exacte **0.01 BPM**-berekening rechtstreeks uit de AI `downbeats[]`-array rondom het mixpunt (weg met ±0.5 BPM afrondingsdrift!).
-  - **Stille 55 ms Bar-1 Hard-Snap** terwijl Deck B nog op volume `0` staat — wist 100% van de browser `play()`-opstartvertraging (50–180 ms) uit vóór je de eerste noot hoort.
-  - **Continue Closed-Loop PI Phase-Lock (elke 120 ms gedurende de hele overgang)** houdt de kicks continu binnen **< 5 ms** op elkaar van Beat 1 tot en met Beat 64 (i.p.v. na 620 ms te stoppen).
-  - **Slimme BPM-sprong bescherming:** bij >9% BPM-verschil automatisch een schone `Echo Out` / `Breakdown Wash` i.p.v. botsende kicks.
-  - **Achtergrond-tab timer (35 ms):** overgangen blijven ook strak op de tel als je in een ander browsertabblad kijkt.
+  - Exact **0.01 BPM** calculation directly from the AI `downbeats[]` array around the mix point (eliminating ±0.5 BPM rounding drift).
+  - **Silent 55 ms Bar-1 Hard-Snap** while Deck B is still at volume `0`—canceling 100% of browser `play()` startup latency (50–180 ms) before the first audible note.
+  - **Continuous Closed-Loop PI Phase-Lock (every 120 ms throughout the transition)** keeping kicks locked within **< 5 ms** from Beat 1 through Beat 64.
+  - **Smart BPM-Jump Protection:** automatically selects a clean `Echo Out` / `Breakdown Wash` when BPM differs by >9% instead of clashing kicks.
+  - **Background-Tab Timer (35 ms):** transitions stay tight on beat even while viewing another browser tab.
 
-## Afgerond in v2.8.1
-- [x] **Volledige download-controle + automatische blocklist & fallback retry (`sabnzbd.py`, `scheduler.py`, `search_manager.py`):**
-  - Detecteert mislukte/incomplete SABnzbd-downloads (missing articles, repair/unpack failed, encrypted, 0 audiobestanden, corrupte bestanden of <60% van verwachte tracks op een losse-track release — doorlopende 1-file/CUE mixen blijven gewoon geldig!).
-  - Verwijdert mislukte/incomplete downloads + restbestanden automatisch uit SABnzbd/qBittorrent.
-  - Blocklist de mislukte release automatisch zodat hij nooit opnieuw wordt gepakt, en zoekt direct via álle actieve indexers (**SABnzbd én qBittorrent**) naar het beste werkende alternatief (max 5 pogingen per release; aan/uit te zetten in Settings).
+## Completed in v2.8.1
+- [x] **Full Download Verification + Automatic Blocklist & Fallback Retry (`sabnzbd.py`, `scheduler.py`, `search_manager.py`):**
+  - Detects failed/incomplete SABnzbd downloads (missing articles, repair/unpack failed, encrypted, 0 audio files, corrupt files, or <60% of expected tracks on a multi-track release—continuous 1-file/CUE mixes remain valid).
+  - Automatically removes failed/incomplete downloads and leftover files from SABnzbd/qBittorrent.
+  - Automatically blocklists the failed release so it is never grabbed again, and immediately searches across all active indexers (**SABnzbd and qBittorrent**) for the best working alternative (up to 5 retries per release; toggleable in Settings).
 
-## Afgerond in v2.8.0
-- [x] **Betrouwbare Auto-Import & automatische SABnzbd / qBittorrent opruiming (`scheduler.py`, `sabnzbd.py`, `qbittorrent.py`, `importer.py`):**
-  - Slimme Docker/TrueNAS pad-herkenning: zoekt voltooide downloads niet alleen op het exacte client-pad, maar ook automatisch in Deckarr's ingestelde `Downloads Folder` (+ categorie-submappen & genormaliseerde mapnamen).
-  - Verwijdert voltooide downloads automatisch uit **SABnzbd** (`history&name=delete&del_files=1`) en **qBittorrent** (`/api/v2/torrents/delete?deleteFiles=true`) zodra de import met ≥1 audiobestand gelukt is (instelbaar via **Settings → Remove Completed Downloads**, standaard **Enabled**).
-  - Pollt nu elke 30 seconden (was 60s), meldt duidelijke pad-fouten in Activity & Logs, en werkt direct `track_count`, cover-art en Plex Auto-Sync bij.
+## Completed in v2.8.0
+- [x] **Reliable Auto-Import & Automatic SABnzbd / qBittorrent Cleanup (`scheduler.py`, `sabnzbd.py`, `qbittorrent.py`, `importer.py`):**
+  - Smart Docker/NAS path resolution: locates completed downloads not only at the exact client path, but also inside Deckarr's configured `Downloads Folder` (+ category subfolders & normalized folder names).
+  - Automatically removes completed downloads from **SABnzbd** (`history&name=delete&del_files=1`) and **qBittorrent** (`/api/v2/torrents/delete?deleteFiles=true`) once ≥1 audio file is imported successfully (configurable via **Settings → Remove Completed Downloads**, enabled by default).
+  - Polls every 30 seconds (down from 60s), reports clear path errors in Activity & Logs, and immediately updates `track_count`, cover art, and Plex Auto-Sync.
 
-## Afgerond in v2.7.0
-- [x] **🎯 Match Official Series picker (`series.py`, `app.js`):** Kies bij elke bestaande serie uit een lijst van officiële MusicBrainz-series (bijv. *Anjunadeep* los van *Anjunadeep Explorations*, *The Yearbook*, *in Ibiza*; of *Anjunabeats Volume* los van *20 Years* / *Sampler*), inclusief **`👁 Preview`** van de exacte volumes en automatisch opschonen van niet-passende `WANTED`-items.
-- [x] **Authoritative MusicBrainz Series modus (`aggregator.py`):** Zodra een officiële MusicBrainz-serie gekoppeld is, voegt Discogs nooit meer losse spin-offs of label-samplers toe (verrijkt alleen de echte volumes met covers/catalogusnummers).
-- [x] **Strikte spin-off & label-sampler filter (`title_belongs_to_series` in `utils.py`, `discogs.py`, `musicbrainz.py`, `releases.py`):** Blokkeert en ruimt ook bij **🧹 Sync & Clean Wanted** automatisch spin-offs en promo-samplers op zonder geïmporteerde albums aan te raken.
+## Completed in v2.7.0
+- [x] **🎯 Match Official Series Picker (`series.py`, `app.js`):** Pick from official MusicBrainz series on any existing series (e.g., *Anjunadeep* separate from *Anjunadeep Explorations*, *The Yearbook*, or *in Ibiza*; *Anjunabeats Volume* separate from *20 Years* / *Sampler*), including **`👁 Preview`** of exact volumes and automatic cleanup of non-matching `WANTED` entries.
+- [x] **Authoritative MusicBrainz Series Mode (`aggregator.py`):** Once an official MusicBrainz series is linked, Discogs never injects stray spin-offs or label samplers (only enriches real volumes with artwork/catalog numbers).
+- [x] **Strict Spin-Off & Label-Sampler Filter (`title_belongs_to_series` in `utils.py`, `discogs.py`, `musicbrainz.py`, `releases.py`):** Blocks spin-offs and promo samplers and automatically cleans them up during **🧹 Sync & Clean Wanted** without touching imported albums.
 
-## Afgerond in v2.6.2
-- [x] **Multi-core parallelle scanners** (`ai_structure.py`, `audio_analyzer.py`, `fingerprint.py`):
-  - **⚡ Ultra-Fast Librosa:** tot **6 parallelle processen** op een 12-thread CPU (~4×–5× sneller).
-  - **🧠 Deep AI (`harmonix-fold0` / `harmonix-all`):** automatisch **2 parallelle processen × 3 PyTorch-threads** op servers met ≥8 threads & ≥12 GB RAM (vult alle 6 fysieke Xeon-cores zonder pauzes bij FFmpeg/post-processing).
-  - **🎵 BPM/Key/FLAC & 🧬 Fingerprint:** schalen automatisch van 4 naar **8 workers** (~2× sneller).
+## Completed in v2.6.2
+- [x] **Multi-Core Parallel Scanners (`ai_structure.py`, `audio_analyzer.py`, `fingerprint.py`):**
+  - **⚡ Ultra-Fast Librosa:** up to **6 parallel processes** on a 12-thread CPU (~4×–5× faster).
+  - **🧠 Deep AI (`harmonix-fold0` / `harmonix-all`):** automatically uses **2 parallel processes × 3 PyTorch threads** on servers with ≥8 threads & ≥12 GB RAM (saturating 6 physical cores without FFmpeg/post-processing pauses).
+  - **🎵 BPM/Key/FLAC & 🧬 Fingerprint:** automatically scale from 4 to **8 workers** (~2× faster).
 
-## Afgerond in v2.6.1
-- [x] **UI-consistentie Loose Tracks kaart `⚠ NAME CONFLICTS`:** Oranje rand netjes aan de linkerkant (`.kpi-card.conflict`, zelfde 4px links als de andere 4 kaarten).
-- [x] **Rustige, opgeschoonde Loose Tracks pagina:**
-  - Alle 5 statistiek-kaarten zijn nu direct klikbare filters (dubbele filter-pill rij & drukke kleur-legenda verwijderd).
-  - Eén strakke werkbalk: zoekbalk + ruime `BPM min` / `BPM max` / `Key`-velden links, en rechts alleen `🎧 Harmonic DJ Mix` + één opgeruimd `🛠️ Scan & Tools ▾`-menu met alle scans, Rekordbox XML, Fake-FLAC/Duplicates filters en Audio Match %.
-  - Selectiebalk (`Clean Names & Tags` / `Delete Selected`) verschijnt nu alleen zodra je ≥1 track aanvinkt.
+## Completed in v2.6.1
+- [x] **UI Consistency on Loose Tracks `⚠ NAME CONFLICTS` Card:** Orange accent border aligned cleanly on the left (`.kpi-card.conflict`, matching the 4px left border of the other 4 KPI cards).
+- [x] **Cleaner, Streamlined Loose Tracks Page:**
+  - All 5 KPI cards act directly as clickable filters (removed duplicate filter-pill row & busy color legend).
+  - One clean toolbar: search bar + spacious `BPM min` / `BPM max` / `Key` inputs on the left, and only `🎧 Harmonic DJ Mix` + a tidy `🛠️ Scan & Tools ▾` dropdown on the right containing all scans, Rekordbox XML, Fake-FLAC/Duplicates filters, and Audio Match %.
+  - Selection bar (`Clean Names & Tags` / `Delete Selected`) now only appears once ≥1 track is checked.
 
-## Afgerond in v2.6.0
-- [x] **Multi-Style DJ Automix Transitions** (`audio_engine.js`):
-  - `🧠 Smart Auto` (kiest & varieert automatisch op basis van BPM-verschil)
+## Completed in v2.6.0
+- [x] **Multi-Style DJ Automix Transitions (`audio_engine.js`):**
+  - `🧠 Smart Auto` (automatically picks and varies transitions based on BPM difference)
   - `🎛 Classic Trance Bass-Swap` (260 Hz Isolator + HPF sweep)
   - `🌊 Pioneer DJM 3/4-Beat Echo Out` (pre-fader tempo-synced echo send)
   - `🎚 Dual Filter Blend` (LPF In + HPF Out)
-  - `⚡ Phrase Cut / Drop-Swap` (Bar-1 cut met echo tail)
+  - `⚡ Phrase Cut / Drop-Swap` (Bar-1 cut with echo tail)
   - `✨ Breakdown Wash` (Stereo Hall Reverb + Filter swell)
-- [x] **DJ Transition Brain (Transition Graph)** (`transition_graph.py`, `DjTransitionEdge`):
-  - Automatische indexering van eigen `Series (Mixed)`, `Series (Unmixed)`, `Compilations` en `.cue`-sheets (`🔄 Index Mix-Series`)
-  - Handmatig tracklists plakken (`📋 Paste Tracklist` — ondersteunt 1001Tracklists, YouTube-timestamps, SoundCloud)
-  - Optionele gratis **Last.fm API** (`track.getSimilar`) koppeling in Settings
-  - Direct geïntegreerd in **Infinite Auto-DJ** (`/api/audio/automix/pick`) met live match-reden (`🔥 Mixed by X DJs`, `💿 Same Mix CD`, `🎵 Last.fm Match`)
+- [x] **DJ Transition Brain (Transition Graph) (`transition_graph.py`, `DjTransitionEdge`):**
+  - Automatic indexing of local `Series (Mixed)`, `Series (Unmixed)`, `Compilations`, and `.cue` sheets (`🔄 Index Mix-Series`)
+  - Manual tracklist pasting (`📋 Paste Tracklist` — supports 1001Tracklists, YouTube timestamps, SoundCloud)
+  - Optional free **Last.fm API** (`track.getSimilar`) integration in Settings
+  - Integrated directly into **Infinite Auto-DJ** (`/api/audio/automix/pick`) with live match reasons (`🔥 Mixed by X DJs`, `💿 Same Mix CD`, `🎵 Last.fm Match`)
