@@ -612,6 +612,72 @@
     return [];
   }
 
+  function snapSegmentsToDownbeats(segs, bassDbs) {
+    if (!Array.isArray(segs) || !segs.length || !Array.isArray(bassDbs) || bassDbs.length < 2) {
+      return segs;
+    }
+    const barEst = (bassDbs[bassDbs.length - 1] - bassDbs[0]) / Math.max(1, bassDbs.length - 1);
+    const maxSnap = Math.min(1.35, Math.max(0.45, barEst * 0.55));
+    const snapped = segs.map((s) => ({ start: Number(s.start), end: Number(s.end), label: s.label }));
+
+    for (let idx = 0; idx < snapped.length; idx++) {
+      const seg = snapped[idx];
+      if (idx > 0 || seg.start > 0.35) {
+        let best = seg.start;
+        let bestDist = Infinity;
+        for (let i = 0; i < bassDbs.length; i++) {
+          const d = Math.abs(bassDbs[i] - seg.start);
+          if (d < bestDist) {
+            bestDist = d;
+            best = bassDbs[i];
+          }
+        }
+        if (bestDist <= maxSnap) {
+          seg.start = best;
+          if (idx > 0) snapped[idx - 1].end = best;
+        }
+      }
+    }
+    return snapped.filter((s) => s.end > s.start + 0.05);
+  }
+
+  function computePhrasePhase(bassDbs, segs) {
+    if (!Array.isArray(bassDbs) || bassDbs.length < 4 || !Array.isArray(segs) || segs.length < 2) {
+      return 0;
+    }
+    const barEst = (bassDbs[bassDbs.length - 1] - bassDbs[0]) / Math.max(1, bassDbs.length - 1);
+    const tol = Math.min(1.35, Math.max(0.45, barEst * 0.55));
+    const votes = [0, 0, 0, 0];
+
+    for (let s = 1; s < segs.length; s++) {
+      const boundary = segs[s].start;
+      let bestIdx = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < bassDbs.length; i++) {
+        const d = Math.abs(bassDbs[i] - boundary);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0 && bestDist <= tol) {
+        const lbl = (segs[s].label || "").toLowerCase();
+        const weight = (lbl === "chorus" || lbl === "inst" || lbl === "drop" || lbl === "outro") ? 2 : 1;
+        votes[bestIdx % 4] += weight;
+      }
+    }
+
+    let bestPhase = 0;
+    let bestVotes = 0;
+    for (let p = 0; p < 4; p++) {
+      if (votes[p] > bestVotes) {
+        bestVotes = votes[p];
+        bestPhase = p;
+      }
+    }
+    return bestPhase;
+  }
+
   function drawWaveform() {
     const canvas = document.getElementById("waveform-canvas");
     const wrap = document.getElementById("waveform-wrap");
@@ -643,9 +709,13 @@
     const progress = dur > 0 ? Math.max(0, Math.min(1, pos / dur)) : 0;
     const ana = appState.activeAnalysis;
 
+    const bassDbs = getBassGridDownbeats(ana, dur);
     const rawSegs = ana && Array.isArray(ana.segments) ? ana.segments : [];
-    const segs = dur > 0 ? rawSegs.filter((s) => s && s.end > s.start && SEG_PALETTE[(s.label || "").toLowerCase()]) : [];
+    const filteredSegs = dur > 0 ? rawSegs.filter((s) => s && s.end > s.start && SEG_PALETTE[(s.label || "").toLowerCase()]) : [];
+    const segs = snapSegmentsToDownbeats(filteredSegs, bassDbs);
     const hasTrackSense = segs.length > 0;
+    const phrasePhase = computePhrasePhase(bassDbs, segs);
+    const pxAt = (sec) => Math.round((sec / dur) * w);
 
     // Deep dark studio lane behind TrackSense waveforms so Drop / Break / Buildup colors pop sharply
     ctx.fillStyle = hasTrackSense ? "#0b0f17" : waveBg;
@@ -657,13 +727,13 @@
     const midY = waveTop + waveH * 0.5;
     const maxHalfH = waveH * 0.5 - 3;
 
-    // 1. TrackSense tinted section lanes & header strip
+    // 1. TrackSense tinted section lanes & header strip (pixel-locked to downbeats)
     let activeSeg = null;
     if (hasTrackSense) {
       for (const seg of segs) {
         const pal = SEG_PALETTE[(seg.label || "").toLowerCase()];
-        const sx = (seg.start / dur) * w;
-        const ex = (seg.end / dur) * w;
+        const sx = pxAt(seg.start);
+        const ex = pxAt(seg.end);
         const sw = Math.max(1, ex - sx);
         const isAct = pos >= seg.start && pos < seg.end;
         if (isAct) activeSeg = seg;
@@ -674,8 +744,10 @@
         ctx.fillStyle = isAct ? pal.activeHdr : pal.hdr;
         ctx.fillRect(sx, 0, sw, headerH);
 
-        ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
-        ctx.fillRect(sx, 0, 1, h);
+        if (sx > 0) {
+          ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
+          ctx.fillRect(sx - 0.5, 0, 1, h);
+        }
       }
       ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
       ctx.fillRect(0, headerH - 0.5, w, 1);
@@ -734,18 +806,17 @@
       ctx.globalAlpha = 1.0;
     }
 
-    // 3. White vertical bass / Bar-1 downbeat lines drawn cleanly over the waveform (crisp even inside full Drops)
-    const bassDbs = getBassGridDownbeats(ana, dur);
+    // 3. White vertical bass / Bar-1 downbeat lines aligned to musical 4-bar phrase boundaries
     if (bassDbs.length >= 2 && dur > 0) {
       const pxPerBar = (w / dur) * ((bassDbs[bassDbs.length - 1] - bassDbs[0]) / Math.max(1, bassDbs.length - 1));
       const drawEveryBar = pxPerBar >= 5.5;
       for (let i = 0; i < bassDbs.length; i++) {
-        const isPhrase = i % 4 === 0;
+        const isPhrase = (i % 4) === phrasePhase;
         if (!isPhrase && !drawEveryBar) continue;
-        const bx = (bassDbs[i] / dur) * w;
+        const bx = pxAt(bassDbs[i]);
         if (bx <= 1 || bx >= w - 1) continue;
         ctx.fillStyle = isPhrase ? "rgba(255, 255, 255, 0.55)" : "rgba(255, 255, 255, 0.22)";
-        ctx.fillRect(Math.round(bx) - 0.5, waveTop, isPhrase ? 1.15 : 0.85, waveH);
+        ctx.fillRect(bx - 0.5, waveTop, isPhrase ? 1.15 : 0.85, waveH);
       }
     }
 
@@ -754,8 +825,8 @@
       ctx.font = "600 10.5px 'Segoe UI', system-ui, sans-serif";
       for (const seg of segs) {
         const pal = SEG_PALETTE[(seg.label || "").toLowerCase()];
-        const sx = (seg.start / dur) * w;
-        const ex = (seg.end / dur) * w;
+        const sx = pxAt(seg.start);
+        const ex = pxAt(seg.end);
         const sw = ex - sx;
         const isAct = seg === activeSeg;
 
@@ -787,7 +858,7 @@
       ctx.font = "bold 9px 'Segoe UI', system-ui, sans-serif";
       const flagY = hasTrackSense ? headerH + 3 : 4;
       if (typeof ana.mix_in_sec === "number" && ana.mix_in_sec > 0.2) {
-        const ix = Math.max(1, (ana.mix_in_sec / dur) * w);
+        const ix = Math.max(1, pxAt(ana.mix_in_sec));
         ctx.fillStyle = "rgba(52, 211, 153, 0.95)";
         ctx.fillRect(ix - 0.75, waveTop, 1.5, waveH);
         ctx.fillRect(ix, flagY, 17, 12);
@@ -795,7 +866,7 @@
         ctx.fillText("IN", ix + 3, flagY + 9);
       }
       if (typeof ana.mix_out_sec === "number" && ana.mix_out_sec > 10 && ana.mix_out_sec < dur) {
-        const ox = (ana.mix_out_sec / dur) * w;
+        const ox = pxAt(ana.mix_out_sec);
         ctx.fillStyle = "rgba(244, 114, 182, 0.95)";
         ctx.fillRect(ox - 0.75, waveTop, 1.5, waveH);
         const bx = Math.max(0, ox - 25);

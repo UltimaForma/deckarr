@@ -584,9 +584,76 @@ function drawWaveform() {
   const dur = audio && audio.duration > 0 ? audio.duration : 0;
   const curSec = audio ? audio.currentTime || 0 : 0;
   const progress = dur > 0 ? Math.min(1, Math.max(0, curSec / dur)) : 0;
+  const rawDbs = Array.isArray(playerState.downbeats)
+    ? playerState.downbeats.filter((t) => typeof t === "number" && t >= 0 && t <= dur)
+    : [];
+  let bassDbs = rawDbs;
+  if (bassDbs.length < 4 && dur > 0 && Number(playerState.bpm) >= 65 && Number(playerState.bpm) <= 200) {
+    const barSec = 240.0 / Number(playerState.bpm);
+    const off = Number(playerState.beatOffsetSec) || 0;
+    bassDbs = [];
+    for (let t = off; t < dur; t += barSec) {
+      if (t >= 0) bassDbs.push(t);
+    }
+  }
   const rawSegs = Array.isArray(playerState.segments) ? playerState.segments : [];
-  const segs = dur > 0 ? rawSegs.filter((s) => s && s.end > s.start && segPalette[s.label]) : [];
+  let segs = dur > 0 ? rawSegs.filter((s) => s && s.end > s.start && segPalette[s.label]) : [];
+  if (segs.length && bassDbs.length >= 2) {
+    const barEst = (bassDbs[bassDbs.length - 1] - bassDbs[0]) / Math.max(1, bassDbs.length - 1);
+    const maxSnap = Math.min(1.35, Math.max(0.45, barEst * 0.55));
+    const snapped = segs.map((s) => ({ start: Number(s.start), end: Number(s.end), label: s.label }));
+    for (let idx = 0; idx < snapped.length; idx++) {
+      const seg = snapped[idx];
+      if (idx > 0 || seg.start > 0.35) {
+        let best = seg.start;
+        let bestDist = Infinity;
+        for (let i = 0; i < bassDbs.length; i++) {
+          const d = Math.abs(bassDbs[i] - seg.start);
+          if (d < bestDist) {
+            bestDist = d;
+            best = bassDbs[i];
+          }
+        }
+        if (bestDist <= maxSnap) {
+          seg.start = best;
+          if (idx > 0) snapped[idx - 1].end = best;
+        }
+      }
+    }
+    segs = snapped.filter((s) => s.end > s.start + 0.05);
+  }
   const hasTrackSense = segs.length > 0 && !playerState.cueChapters.length;
+
+  let phrasePhase = 0;
+  if (hasTrackSense && bassDbs.length >= 4 && segs.length >= 2) {
+    const barEst = (bassDbs[bassDbs.length - 1] - bassDbs[0]) / Math.max(1, bassDbs.length - 1);
+    const tol = Math.min(1.35, Math.max(0.45, barEst * 0.55));
+    const votes = [0, 0, 0, 0];
+    for (let s = 1; s < segs.length; s++) {
+      const boundary = segs[s].start;
+      let bestIdx = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < bassDbs.length; i++) {
+        const d = Math.abs(bassDbs[i] - boundary);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0 && bestDist <= tol) {
+        const weight = (segs[s].label === "chorus" || segs[s].label === "inst" || segs[s].label === "outro") ? 2 : 1;
+        votes[bestIdx % 4] += weight;
+      }
+    }
+    let bestVotes = 0;
+    for (let p = 0; p < 4; p++) {
+      if (votes[p] > bestVotes) {
+        bestVotes = votes[p];
+        phrasePhase = p;
+      }
+    }
+  }
+  const pxAt = (sec) => Math.round((sec / dur) * w);
 
   // Deep dark studio lane behind TrackSense waveforms so colors pop even on Sensation White!
   ctx.fillStyle = hasTrackSense ? "#0b0f17" : waveBg;
@@ -598,13 +665,13 @@ function drawWaveform() {
   const midY = waveTop + waveH / 2;
   const maxHalfH = waveH / 2 - 3;
 
-  // Draw TrackSense tinted section lanes & divider lines behind waveform
+  // Draw TrackSense tinted section lanes & divider lines behind waveform (pixel-locked to downbeats)
   let activeSeg = null;
   if (hasTrackSense) {
     for (const seg of segs) {
       const p = segPalette[seg.label];
-      const sx = (seg.start / dur) * w;
-      const ex = (seg.end / dur) * w;
+      const sx = pxAt(seg.start);
+      const ex = pxAt(seg.end);
       const sw = Math.max(1, ex - sx);
       const isAct = curSec >= seg.start && curSec < seg.end;
       if (isAct) activeSeg = seg;
@@ -618,8 +685,10 @@ function drawWaveform() {
       ctx.fillRect(sx, 0, sw, headerH);
 
       // Crisp 1px section divider
-      ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
-      ctx.fillRect(sx, 0, 1, h);
+      if (sx > 0) {
+        ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
+        ctx.fillRect(sx - 0.5, 0, 1, h);
+      }
     }
     // Thin horizontal separator under header bar
     ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
@@ -675,14 +744,27 @@ function drawWaveform() {
     ctx.fillRect(x, midY - halfH, barW, halfH * 2);
   }
 
+  // Phrase-aligned Bar-1 downbeat gridlines over waveform (matching Desktop Player)
+  if (!playerState.cueChapters.length && bassDbs.length >= 2 && dur > 0) {
+    const pxPerBar = (w / dur) * ((bassDbs[bassDbs.length - 1] - bassDbs[0]) / Math.max(1, bassDbs.length - 1));
+    const drawEveryBar = pxPerBar >= 5.5;
+    for (let i = 0; i < bassDbs.length; i++) {
+      const isPhrase = (i % 4) === phrasePhase;
+      if (!isPhrase && !drawEveryBar) continue;
+      const bx = pxAt(bassDbs[i]);
+      if (bx <= 1 || bx >= w - 1) continue;
+      ctx.fillStyle = isPhrase ? "rgba(255, 255, 255, 0.50)" : "rgba(255, 255, 255, 0.18)";
+      ctx.fillRect(bx - 0.5, waveTop, isPhrase ? 1.15 : 0.85, waveH);
+    }
+  }
+
   // Draw TrackSense section labels ("» Intro", "» Groove", "» Drop • 6b") + Active Section Frame
   if (hasTrackSense) {
     ctx.font = "600 9.5px system-ui, -apple-system, sans-serif";
-    const dbs = Array.isArray(playerState.downbeats) ? playerState.downbeats : [];
     for (const seg of segs) {
       const p = segPalette[seg.label];
-      const sx = (seg.start / dur) * w;
-      const ex = (seg.end / dur) * w;
+      const sx = pxAt(seg.start);
+      const ex = pxAt(seg.end);
       const sw = ex - sx;
       const isAct = seg === activeSeg;
 
@@ -695,8 +777,8 @@ function drawWaveform() {
 
       if (sw >= 26) {
         let lbl = `» ${p.label}`;
-        if (isAct && dbs.length >= 4) {
-          const barsLeft = dbs.filter((d) => d > curSec && d <= seg.end + 0.15).length;
+        if (isAct && bassDbs.length >= 4) {
+          const barsLeft = bassDbs.filter((d) => d > curSec && d <= seg.end + 0.15).length;
           if (barsLeft > 0 && sw >= 64) lbl += ` • ${barsLeft}b`;
         }
         ctx.save();
@@ -715,7 +797,7 @@ function drawWaveform() {
     ctx.fillStyle = warnCol;
     for (const ch of playerState.cueChapters) {
       if (!ch.start_sec || ch.start_sec <= 0) continue;
-      const cx = (ch.start_sec / dur) * w;
+      const cx = pxAt(ch.start_sec);
       if (cx > 0 && cx < w) {
         ctx.fillRect(cx - 0.5, 0, 1, h);
       }
@@ -731,7 +813,7 @@ function drawWaveform() {
     ctx.font = "bold 8.5px system-ui, sans-serif";
     const flagY = hasTrackSense ? headerH + 2 : 3.5;
     if (typeof playerState.mixInSec === "number" && playerState.mixInSec >= 0) {
-      const ix = Math.max(1, (playerState.mixInSec / dur) * w);
+      const ix = Math.max(1, pxAt(playerState.mixInSec));
       ctx.fillStyle = "rgba(52, 211, 153, 0.95)";
       ctx.fillRect(ix - 0.75, waveTop, 1.5, waveH);
       ctx.fillRect(ix, flagY, 15, 11);
@@ -739,7 +821,7 @@ function drawWaveform() {
       ctx.fillText("IN", ix + 2.5, flagY + 8.5);
     }
     if (typeof playerState.mixOutSec === "number" && playerState.mixOutSec > 10 && playerState.mixOutSec < dur) {
-      const ox = (playerState.mixOutSec / dur) * w;
+      const ox = pxAt(playerState.mixOutSec);
       ctx.fillStyle = "rgba(244, 114, 182, 0.95)";
       ctx.fillRect(ox - 0.75, waveTop, 1.5, waveH);
       const bx = Math.max(0, ox - 23);

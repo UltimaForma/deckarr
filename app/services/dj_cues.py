@@ -183,6 +183,56 @@ def snap_sec_to_downbeats(sec: float, downbeats: list[float], max_snap_sec: floa
     return round(max(0.0, sec), 3)
 
 
+def snap_segments_to_downbeats(
+    segments: list[dict[str, Any]],
+    downbeats: list[float],
+    bpm: Optional[float] = None,
+) -> list[dict[str, Any]]:
+    """
+    Snap TrackSense segment boundaries to exact Bar-1 downbeats so section boxes
+    (Intro, Groove, Buildup, Drop, Break, Outro) align pixel-for-pixel with the
+    bar/phrase gridlines without leaving gaps or overlaps.
+    """
+    if not segments or not downbeats or len(downbeats) < 2:
+        return segments
+
+    dbs = sorted(float(d) for d in downbeats if isinstance(d, (int, float)) and d >= 0.0)
+    if len(dbs) < 2:
+        return segments
+
+    if bpm and 65.0 <= bpm <= 200.0:
+        bar_sec = 240.0 / float(bpm)
+    else:
+        diffs = sorted(dbs[i + 1] - dbs[i] for i in range(len(dbs) - 1) if 0.8 <= (dbs[i + 1] - dbs[i]) <= 4.5)
+        bar_sec = diffs[len(diffs) // 2] if diffs else 1.8
+
+    # Snap within 55% of a bar so AI boundary frame offsets align cleanly without jumping bars
+    max_snap = min(1.35, max(0.45, bar_sec * 0.55))
+
+    cleaned = [
+        {"start": float(s["start"]), "end": float(s["end"]), "label": str(s["label"])}
+        for s in segments
+        if isinstance(s, dict) and s.get("end", 0) > s.get("start", 0) and s.get("label")
+    ]
+    if not cleaned:
+        return segments
+
+    for idx, seg in enumerate(cleaned):
+        if idx > 0 or seg["start"] > 0.35:
+            snapped_start = snap_sec_to_downbeats(seg["start"], dbs, max_snap_sec=max_snap)
+            seg["start"] = snapped_start
+            if idx > 0:
+                cleaned[idx - 1]["end"] = snapped_start
+
+    out: list[dict[str, Any]] = []
+    for seg in cleaned:
+        st = round(seg["start"], 3)
+        en = round(seg["end"], 3)
+        if en > st + 0.05:
+            out.append({"start": st, "end": en, "label": seg["label"]})
+    return out
+
+
 def save_manual_cues(
     db: Session,
     file_path: Path,

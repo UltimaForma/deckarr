@@ -18,6 +18,7 @@ from mutagen.mp4 import MP4
 from sqlalchemy.orm import Session
 
 from app.models import AudioAnalysisCache
+from app.services.dj_cues import snap_segments_to_downbeats
 
 logger = logging.getLogger(__name__)
 
@@ -408,6 +409,7 @@ def analyze_audio_file(db: Session, file_path: Path, force: bool = False) -> dic
                     cached_downbeats = json.loads(cached.downbeats_json or "[]")
                 except Exception:
                     cached_downbeats = []
+                cached_segments = snap_segments_to_downbeats(cached_segments, cached_downbeats, bpm=cached.bpm)
                 return {
                     "file_path": key,
                     "duration_sec": cached.duration_sec,
@@ -534,6 +536,7 @@ def analyze_audio_file(db: Session, file_path: Path, force: bool = False) -> dic
         dbs_out = json.loads(row.downbeats_json or "[]")
     except Exception:
         dbs_out = []
+    segs_out = snap_segments_to_downbeats(segs_out, dbs_out, bpm=row.bpm)
 
     return {
         "file_path": key,

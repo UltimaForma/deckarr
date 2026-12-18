@@ -15,6 +15,11 @@
 ### 💻 Windows Desktop Player (Hybrid "Plex + Plexamp" Model)
 - [ ] **Phase 3 — Expandable Dual-Deck DJ Mode & Hardware:** Switch with 1 click from listening player to full Dual-Deck DJ view (stacked waveforms, EQ/faders), 4-channel **Master + Headphone Cue** routing, and **USB-MIDI** controller support (including a ready-to-use mapping for Pioneer/AlphaTheta **DDJ-FLX4**).
 
+## Completed in v2.10.2
+- [x] **Pixel-locked TrackSense section boxes & 4-bar phrase gridlines (`dj_cues.py`, `ai_structure.py`, `audio_analyzer.py`, `desktop/ui/app.js`, `app/static/app.js`):**
+  - Added `snap_segments_to_downbeats()` to snap AI section boundaries cleanly onto exact Bar-1 `downbeats[]` (both on new AI scans and dynamically on cached `/api/audio/analyze` responses, so already-analyzed tracks align immediately without rescanning).
+  - Replaced hardcoded `i % 4 === 0` phrase highlighting with automatic `computePhrasePhase()` voting across section boundaries, eliminating 1-bar phrase drift on tracks with intro pickup bars and locking section dividers, white 4-bar phrase lines, and `IN`/`OUT` cues onto the exact same pixel coordinate in both Desktop Player and Web UI.
+
 ## Completed in v2.10.1
 - [x] **Automatic recovery of orphaned AI scans (`relink_orphaned_analysis_cache` in `loose_tracks.py`, `main.py`):**
   - Automatically and safely relinks orphaned `audio_analysis_cache` rows on startup (and via `POST /api/loose-tracks/relink-cache`)—such as AI Structure scans whose filename changed during *Clean Names & Tags*—matching on normalized filename + exact track duration (`duration_sec`), avoiding redundant re-analysis.

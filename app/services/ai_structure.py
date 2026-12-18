@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.database import db_session
 from app.models import AudioAnalysisCache, LooseTrackCache
 from app.services.audio_analyzer import analyze_audio_file
-from app.services.dj_cues import read_dj_cue_tags, snap_sec_to_downbeats
+from app.services.dj_cues import read_dj_cue_tags, snap_sec_to_downbeats, snap_segments_to_downbeats
 
 logger = logging.getLogger(__name__)
 
@@ -474,9 +474,9 @@ def _save_ai_result_to_db(
     if row is None:
         raise RuntimeError("Failed to create base audio analysis row")
 
-    segments = ai_res["segments"]
     downbeats = ai_res["downbeats"]
     ai_bpm = ai_res["bpm"]
+    segments = snap_segments_to_downbeats(ai_res["segments"], downbeats, bpm=ai_bpm or row.bpm)
     dur = row.duration_sec or base.get("duration_sec") or 0.0
 
     # Refine BPM & beat_offset_sec from exact AI downbeats
