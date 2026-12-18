@@ -48,7 +48,7 @@ Whenever making code changes for a new version:
 2. **Cache busting:** Update `?v=X.Y.Z` on `styles.css`, `audio_engine.js`, and `app.js` in `app/static/index.html` to match `__version__`.
 3. **Docs & Roadmap:** Update the version header (and feature summary when relevant) in `README.md`, and move completed items in `TODO.md` into a `## Afgerond in vX.Y.Z` section.
 4. **Verification:** Run `node --check` on modified JS files (`app/static/audio_engine.js`, `app/static/app.js`) and `python -m py_compile` on modified Python files before finishing (check `%LOCALAPPDATA%\Programs\Python\Python314\python.exe` and `C:\Program Files\nodejs\node.exe` if not yet on `PATH`).
-5. **Deployment reminder:** Briefly note the standard update flow when a release is ready, always giving a ready-to-paste GitHub Desktop commit Summary and the copy-pasteable TrueNAS command without `cd` (since `truenas_admin` lacks `cd` permission on the source folder):
-   - GitHub Desktop: Explicitly remind the user to paste the suggested **Summary** (e.g. `vX.Y.Z: short summary of changes`), click **Commit to main**, and then click **Push origin** to send the commit to GitHub.
-   - TrueNAS shell: `sudo git -C /mnt/Apps/configs/deckarr/src pull && sudo docker build -t deckarr:local /mnt/Apps/configs/deckarr/src`
-   - Dockge: **Edit → Save/Deploy** or **Down → Up** (never plain Restart, so the rebuilt image is used) + browser `Ctrl+F5`.
+5. **Git commit & push:** After verification and a quick privacy check (no personal data, LAN IPs, keys, or local user paths), stage and commit the changes locally with a clear summary (e.g. `vX.Y.Z: short summary of changes`) and run `git push` (asking for approval when prompted). If Git CLI is unavailable, provide the ready-to-paste GitHub Desktop Summary as fallback.
+6. **Deployment reminder:** Pushing to `main` automatically builds and publishes `ghcr.io/ultimaforma/deckarr:latest` (and `:X.Y.Z`) via GitHub Actions (`.github/workflows/docker-publish.yml`). Briefly remind the user:
+   - **Dockge (GHCR, recommended):** Once the GitHub Action finishes, click **Update** in Dockge + browser `Ctrl+F5`.
+   - **Fallback (local build on TrueNAS):** `sudo git -C /mnt/Apps/configs/deckarr/src pull && sudo docker build -t deckarr:local /mnt/Apps/configs/deckarr/src` followed by Dockge **Edit → Save/Deploy** or **Down → Up**.

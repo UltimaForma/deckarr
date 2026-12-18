@@ -34,6 +34,16 @@
 
 ## Updaten op TrueNAS / Dockge (via GitHub)
 
+### Optie 1 — Automatische Docker-image via GHCR (aanbevolen)
+Bij elke push naar `main` bouwt GitHub Actions automatisch een nieuwe `linux/amd64` Docker-image op GitHub Container Registry:
+
+```yaml
+image: ghcr.io/ultimaforma/deckarr:latest
+```
+
+Zodra de GitHub Action klaar is, klik je in Dockge simpelweg op **Update** + `Ctrl+F5` in de browser. Geen handmatige shell-commando's meer nodig.
+
+### Optie 2 — Handmatig lokaal bouwen op TrueNAS
 ```bash
 sudo git -C /mnt/Apps/configs/deckarr/src pull && sudo docker build -t deckarr:local /mnt/Apps/configs/deckarr/src
 ```
