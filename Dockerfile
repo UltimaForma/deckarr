@@ -1,5 +1,9 @@
 FROM python:3.12-slim
 
+# Optional CUDA support: pass --build-arg PYTORCH_INDEX=https://download.pytorch.org/whl/cu124
+# for NVIDIA GPUs (e.g. RTX 2060). Defaults to CPU-only so every server works out of the box.
+ARG PYTORCH_INDEX=https://download.pytorch.org/whl/cpu
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     COMPILARR_HOST=0.0.0.0 \
@@ -10,7 +14,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HF_HOME=/config/ai_models/hf \
     TORCH_HOME=/config/ai_models/torch \
     XDG_CACHE_HOME=/config/ai_models/cache \
-    MPLCONFIGDIR=/tmp/matplotlib
+    MPLCONFIGDIR=/tmp/matplotlib \
+    NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility
 
 WORKDIR /app
 
@@ -21,8 +27,8 @@ RUN apt-get update \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Install CPU-only PyTorch & all-in-one-infer (pure-PyTorch AI Music Structure, Beats & Downbeats)
-RUN pip install --no-cache-dir torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu \
+# Install PyTorch (CPU by default, or CUDA via --build-arg PYTORCH_INDEX=...) & all-in-one-infer
+RUN pip install --no-cache-dir torch torchvision torchaudio --index-url ${PYTORCH_INDEX} \
     && (pip install --no-cache-dir all-in-one-infer || pip install --no-cache-dir "all-in-one-infer @ git+https://github.com/openmirlab/all-in-one-infer.git")
 
 ENV HOME=/config/ai_models

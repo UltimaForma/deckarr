@@ -4603,8 +4603,9 @@ function updateAiJobPanel(st) {
     return;
   }
   panel.classList.remove("hidden");
+  const devTag = st.model !== "fast-librosa" && st.gpu_available ? " • 🚀 GPU" : "";
   document.getElementById("ai-job-title").textContent =
-    `🧠 AI Music Structure & Cues (${st.model || "allin1"}): ${st.processed} / ${st.total} (${st.percent || 0}%)`;
+    `🧠 AI Music Structure & Cues (${st.model || "allin1"}${devTag}): ${st.processed} / ${st.total} (${st.percent || 0}%)`;
   const elapsed = st.track_elapsed_sec ? ` (${st.track_elapsed_sec}s)` : "";
   const stage = st.current_stage ? ` — ${st.current_stage}` : "";
   document.getElementById("ai-job-detail").textContent =
@@ -4681,6 +4682,11 @@ async function openAiStructureScanModal() {
     statusInfo = await api("/api/audio/ai-structure/status");
   } catch (_) {}
 
+  const hasGpu = Boolean(statusInfo && statusInfo.gpu_available);
+  const gpuLabel = hasGpu
+    ? `${statusInfo.gpu_name || "NVIDIA CUDA GPU"}${statusInfo.vram_gb ? ` (${statusInfo.vram_gb} GB VRAM)` : ""}`
+    : "";
+
   openModal(
     "🧠 AI Music Structure & Pro DJ Cues (allin1)",
     "Uses the local all-in-one-infer neural network to detect exact Intro, Drop, Breakdown, Outro sections & Bar-1 Downbeats.",
@@ -4698,10 +4704,18 @@ async function openAiStructureScanModal() {
                </div>`
             : ""
       }
+      ${
+        hasGpu
+          ? `<div class="panel" style="border-color:var(--ok, #34d399);background:rgba(52, 211, 153, 0.10);margin-bottom:12px;padding:10px 12px;">
+              <strong>&#128640; NVIDIA GPU Acceleration Active:</strong> ${esc(gpuLabel)}
+              <div class="muted" style="font-size:0.78rem;margin-top:3px;">Deep AI (<code>harmonix-fold0</code> &amp; <code>harmonix-all</code> + HTDemucs) automatically runs on your GPU (~10× faster than CPU!).</div>
+             </div>`
+          : ""
+      }
       <div class="panel" style="background:var(--bg-surface-2);padding:10px 12px;margin-bottom:12px;">
         <div><strong>Progress in Loose Tracks:</strong> ${aiDone} / ${allTracks.length} AI-mapped (${aiMissing} remaining)</div>
         <div class="muted" style="font-size:0.78rem;margin-top:4px;">
-          • On CPU, AI structure analysis takes ~8–20 sec per track (runs safely in the background while you listen).<br/>
+          • ${hasGpu ? "With GPU acceleration, Deep AI analysis takes only ~2–5 sec per track (runs safely in the background while you listen)." : "On CPU, AI structure analysis takes ~8–20 sec per track (runs safely in the background while you listen)."}<br/>
           • <strong>Auto-DJ automatically prioritizes AI-mapped tracks</strong>, so even scanning 25–50 tracks first gives you instant club-grade DJ sets!<br/>
           • Your manual <strong>IN / OUT</strong> edits are always preserved.
         </div>
@@ -4711,18 +4725,18 @@ async function openAiStructureScanModal() {
           <label>Tracks to Analyze</label>
           <select id="ai-scan-scope">
             ${selected.length ? `<option value="selected" selected>Selected tracks only (${selected.length} track(s))</option>` : ""}
-            <option value="25" ${!selected.length ? "selected" : ""}>Next 25 unanalyzed tracks (~4–7 min — fastest way to test!)</option>
-            <option value="50">Next 50 unanalyzed tracks (~10–15 min)</option>
-            <option value="100">Next 100 unanalyzed tracks (~20–30 min)</option>
-            <option value="all">ALL ${aiMissing} unanalyzed Loose Tracks (overnight background job)</option>
+            <option value="25" ${!selected.length ? "selected" : ""}>Next 25 unanalyzed tracks ${hasGpu ? "(~1–2 min on GPU!)" : "(~4–7 min — fastest way to test!)"}</option>
+            <option value="50">Next 50 unanalyzed tracks ${hasGpu ? "(~2–4 min on GPU)" : "(~10–15 min)"}</option>
+            <option value="100">Next 100 unanalyzed tracks ${hasGpu ? "(~4–8 min on GPU)" : "(~20–30 min)"}</option>
+            <option value="all">ALL ${aiMissing} unanalyzed Loose Tracks (${hasGpu ? "fast GPU batch job" : "overnight background job"})</option>
           </select>
         </div>
         <div class="form-field" style="grid-column:1/-1;">
-          <label>Analysis Engine / Speed on CPU</label>
+          <label>Analysis Engine / Speed ${hasGpu ? "(NVIDIA GPU Ready)" : "on CPU"}</label>
           <select id="ai-scan-model">
-            <option value="fast-librosa" selected>&#9889; Ultra-Fast Librosa Beatgrid &amp; Spectral Intro/Outro (~2–4 sec/track — 2,200 tracks in ~20 min!)</option>
-            <option value="harmonix-fold0">&#129504; Deep AI — harmonix-fold0 (~60–100 sec/track, HTDemucs 4-stem + single Harmonix model)</option>
-            <option value="harmonix-all">&#129504; Deep AI Max — harmonix-all (~3–5 min/track, HTDemucs + 8-model ensemble)</option>
+            <option value="fast-librosa" ${hasGpu ? "" : "selected"}>&#9889; Ultra-Fast Librosa Beatgrid &amp; Spectral Intro/Outro (~2–4 sec/track on CPU)</option>
+            <option value="harmonix-fold0" ${hasGpu ? "selected" : ""}>&#129504; Deep AI — harmonix-fold0 (${hasGpu ? "~2–5 sec/track on GPU — recommended!" : "~60–100 sec/track, HTDemucs 4-stem + single Harmonix model"})</option>
+            <option value="harmonix-all">&#129504; Deep AI Max — harmonix-all (${hasGpu ? "~6–12 sec/track on GPU, HTDemucs + 8-model ensemble" : "~3–5 min/track, HTDemucs + 8-model ensemble"})</option>
           </select>
         </div>
         <div class="form-field" style="grid-column:1/-1;">

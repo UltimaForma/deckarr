@@ -1,4 +1,4 @@
-# Deckarr v2.10.3
+# Deckarr v2.10.4
 
 **Deckarr** is a self-hosted `*arr` music manager and Dual-Deck AI DJ player built specifically for **trance, techno & electronic music**: Mix Series (**Mixed + Unmixed**), Compilations, Artist Albums, **Loose Tracks** curation with Chromaprint duplicate detection, **AI TrackSense structure analysis**, **Multi-Style DJ Automix**, and a **DJ Transition Brain**.
 
@@ -23,7 +23,7 @@
 - **Loose Tracks & Duplicate Report (Non-Destructive):** Chromaprint acoustic fingerprinting, AcoustID recognition, Fake-FLAC transcode detection, BPM + Camelot Key analysis & tagging, and bulk filename/tag cleanup.
 - **Dual-Deck Audiophile & Trance DJ Player:**
   - Direct Bypass, 0 ms Gapless (enabled automatically for Mixed albums without IN/OUT cues), Crossfade, EBU R128 ReplayGain (`-14` / `-16 LUFS`, `-1.0 dBTP` headroom), 10-Band EQ with automatic headroom guard, Bauer Crossfeed, 4× oversampled True-Peak Soft-Clipper (zero clipping), **Media Session API** (hardware media keys + lockscreen artwork), and installable **PWA Desktop Window**.
-  - **Full-Width TrackSense Wavebar** with color-coded song sections (`Intro`, `Groove`, `Buildup`, `Drop`, `Break`, `Outro`), direct `[ IN` / `OUT ]` cue controls, Serato/Rekordbox XML cue import, and **multi-core CPU AI analysis** in 3 modes (`⚡ Ultra-Fast Librosa`, `🧠 Deep AI harmonix-fold0`, `🧠 Deep AI Max harmonix-all`).
+  - **Full-Width TrackSense Wavebar** with color-coded song sections (`Intro`, `Groove`, `Buildup`, `Drop`, `Break`, `Outro`), direct `[ IN` / `OUT ]` cue controls, Serato/Rekordbox XML cue import, and **multi-core CPU or optional NVIDIA CUDA GPU AI analysis** in 3 modes (`⚡ Ultra-Fast Librosa`, `🧠 Deep AI harmonix-fold0`, `🧠 Deep AI Max harmonix-all`).
   - **Smooth Beatmatching & 6 DJ Automix Transition Styles:** Silent Pre-Roll Glide-Lock beatmatching (with live beatmatch telemetry) and `🧠 Smart Auto`, `🎛 Bass-Swap`, `🌊 Echo Out (3/4b DJM)`, `🎚 Dual Filter Blend`, `⚡ Drop-Swap`, `✨ Breakdown Wash`.
   - **🎧 DJ Transition Brain:** Learns real DJ transitions from your own Mix Series / `.cue` sheets, pasted tracklists (1001Tracklists / YouTube / SoundCloud), and optionally Last.fm.
 - **💻 Deckarr Desktop Player (Windows, [`desktop/`](desktop/README.md)):** Lightweight native Windows player (Tauri v2 + Rust) connecting to your Deckarr server (hybrid "Plex + Plexamp" architecture), featuring **WASAPI Shared & Exclusive (Bit-Perfect)** output for DAC/Amp setups, 64-bit float DSP, **5 ms Lookahead 4× True-Peak Limiter**, sample-accurate Dual-Deck DJ Automix, System Tray, and Windows SMTC hardware media keys.
@@ -35,12 +35,14 @@
 ## Deployment & Updating with Docker
 
 ### Option 1 — Pre-built Image from GHCR (Recommended)
-Every push to `main` automatically builds and publishes a `linux/amd64` Docker image to GitHub Container Registry:
+Every push to `main` automatically builds and publishes `linux/amd64` Docker images to GitHub Container Registry:
+- **CPU-only (default):** `ghcr.io/ultimaforma/deckarr:latest`
+- **NVIDIA CUDA GPU (e.g. RTX 2060+):** `ghcr.io/ultimaforma/deckarr:cuda`
 
 ```yaml
 services:
   deckarr:
-    image: ghcr.io/ultimaforma/deckarr:latest
+    image: ghcr.io/ultimaforma/deckarr:latest # or :cuda for NVIDIA GPU
     container_name: deckarr
     restart: unless-stopped
     ports:
@@ -54,12 +56,24 @@ services:
       - ./config:/config
       - ./music:/music
       - ./downloads:/downloads
+    # Optional: uncomment when using the :cuda image with an NVIDIA GPU
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
 ```
 
 To update in **Dockge** (or Portainer / Docker Compose), simply click **Update** (or run `docker compose pull && docker compose up -d`) and refresh your browser (`Ctrl+F5`).
 
 ### Option 2 — Build Locally from Source
 ```bash
+# CPU-only (default):
 git pull && docker build -t deckarr:local .
+
+# Optional NVIDIA CUDA 12.4 GPU build:
+git pull && docker build --build-arg PYTORCH_INDEX=https://download.pytorch.org/whl/cu124 -t deckarr:local .
 ```
 Then recreate the container (in Dockge: **Edit → Save/Deploy** or **Down → Up**, not plain Restart) and refresh your browser (`Ctrl+F5`).

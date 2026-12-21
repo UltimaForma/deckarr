@@ -15,6 +15,11 @@
 ### 💻 Windows Desktop Player (Hybrid "Plex + Plexamp" Model)
 - [ ] **Phase 3 — Expandable Dual-Deck DJ Mode & Hardware:** Switch with 1 click from listening player to full Dual-Deck DJ view (stacked waveforms, EQ/faders), 4-channel **Master + Headphone Cue** routing, and **USB-MIDI** controller support (including a ready-to-use mapping for Pioneer/AlphaTheta **DDJ-FLX4**).
 
+## Completed in v2.10.4
+- [x] **Optional NVIDIA CUDA GPU acceleration for Deep AI (`Dockerfile`, `.github/workflows/docker-publish.yml`, `ai_structure.py`, `app.js`):**
+  - Added optional `ARG PYTORCH_INDEX` to `Dockerfile` (defaults to CPU-only so every CPU server works out of the box) and added a `:cuda` (`:X.Y.Z-cuda`, CUDA 12.4) GHCR image variant alongside `:latest`.
+  - Added automatic CUDA GPU detection (`get_ai_device_info()` with `DECKARR_AI_DEVICE=auto|cuda|cpu` and safe CPU fallback), single warm in-process VRAM session + `torch.cuda.empty_cache()` between tracks to prevent OOM on 6 GB GPUs (e.g. RTX 2060), and a live GPU status banner / badge in the AI Structure scan modal and progress bar.
+
 ## Completed in v2.10.3
 - [x] **Per-section self-healing 4-bar phrase grid (`desktop/ui/app.js`, `app/static/app.js`):**
   - Replaced global 4-bar phase modulo with per-section phrase resets (`computePhraseFlags`): every TrackSense section (`Intro`, `Groove`, `Buildup`, `Drop`, `Break`, `Outro`) starts cleanly on Bar 0 (and `Intro` counts backwards into the next section), so even if AI drops/adds a bar inside a beatless breakdown, every single section boundary stays 0 px locked across the entire track.

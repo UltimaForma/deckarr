@@ -25,8 +25,10 @@ logger = logging.getLogger(__name__)
 _AI_SESSION_LOCK = threading.Lock()
 _AI_SESSION: Any = None
 _AI_SESSION_MODEL: str = ""
+_AI_SESSION_DEVICE: str = ""
 _AI_AVAILABLE: Optional[bool] = None
 _AI_IMPORT_ERROR: str = ""
+_AI_DEVICE_INFO: Optional[dict[str, Any]] = None
 
 _AI_JOB_LOCK = threading.Lock()
 _AI_JOB: dict[str, Any] = {
@@ -104,19 +106,73 @@ def _ensure_writable_cache_dirs() -> None:
             Path(fb).mkdir(parents=True, exist_ok=True)
 
 
+def get_ai_device_info(force_refresh: bool = False) -> dict[str, Any]:
+    """
+    Auto-detect whether an NVIDIA CUDA GPU is available to PyTorch inside this container.
+    Always falls back cleanly to CPU if PyTorch is CPU-only or no GPU is attached.
+    Override with env `DECKARR_AI_DEVICE=cpu|cuda|auto`.
+    """
+    global _AI_DEVICE_INFO
+    if _AI_DEVICE_INFO is not None and not force_refresh:
+        return dict(_AI_DEVICE_INFO)
+
+    pref = (os.environ.get("DECKARR_AI_DEVICE") or "auto").strip().lower()
+    info: dict[str, Any] = {
+        "device": "cpu",
+        "gpu_available": False,
+        "gpu_name": "",
+        "vram_gb": None,
+        "cuda_version": "",
+    }
+    if pref != "cpu":
+        try:
+            import torch
+
+            info["cuda_version"] = str(getattr(torch.version, "cuda", "") or "")
+            if torch.cuda.is_available() and torch.cuda.device_count() > 0:
+                name = str(torch.cuda.get_device_name(0) or "NVIDIA CUDA GPU")
+                props = torch.cuda.get_device_properties(0)
+                vram_gb = round(float(getattr(props, "total_memory", 0)) / (1024 ** 3), 1)
+                info.update({
+                    "device": "cuda",
+                    "gpu_available": True,
+                    "gpu_name": name,
+                    "vram_gb": vram_gb if vram_gb > 0 else None,
+                })
+        except Exception as exc:
+            logger.debug("[AI] CUDA probe fell back to CPU: %s", exc)
+
+    _AI_DEVICE_INFO = info
+    return dict(info)
+
+
 def _get_ai_session(model_name: str = "harmonix-fold0"):
-    """Lazily initialize & reuse a single CPU AllInOneSession so model weights stay hot in RAM."""
-    global _AI_SESSION, _AI_SESSION_MODEL
+    """Lazily initialize & reuse a single AllInOneSession (GPU CUDA when available, else CPU)."""
+    global _AI_SESSION, _AI_SESSION_MODEL, _AI_SESSION_DEVICE
     ok, err = is_ai_structure_available()
     if not ok:
         raise RuntimeError(f"all-in-one-infer AI engine not available: {err}")
 
-    if _AI_SESSION is not None and _AI_SESSION_MODEL == model_name:
+    dev_info = get_ai_device_info()
+    target_device = dev_info["device"]
+
+    if _AI_SESSION is not None and _AI_SESSION_MODEL == model_name and _AI_SESSION_DEVICE == target_device:
         return _AI_SESSION
 
     _ensure_writable_cache_dirs()
-    _set_ai_stage(f"Loading/downloading AI model ({model_name} + HTDemucs — first run takes ~30-60s)...")
-    logger.info("[AI] Initializing AllInOneSession(model=%s, device=cpu, HOME=%s)...", model_name, os.environ.get("HOME"))
+    dev_label = (
+        f"GPU {dev_info['gpu_name']} ({dev_info['vram_gb']} GB VRAM)"
+        if target_device == "cuda"
+        else "CPU"
+    )
+    _set_ai_stage(f"Loading AI model ({model_name} + HTDemucs on {dev_label})...")
+    logger.info(
+        "[AI] Initializing AllInOneSession(model=%s, device=%s [%s], HOME=%s)...",
+        model_name,
+        target_device,
+        dev_label,
+        os.environ.get("HOME"),
+    )
 
     import torch
     cpu_cnt = os.cpu_count() or 4
@@ -127,16 +183,31 @@ def _get_ai_session(model_name: str = "harmonix-fold0"):
 
     if hasattr(allin1_infer, "AllInOneSession"):
         t0 = time.time()
-        sess = allin1_infer.AllInOneSession(model=model_name, device="cpu")
-        if hasattr(sess, "__enter__"):
-            sess.__enter__()
-        _AI_SESSION = sess
-        _AI_SESSION_MODEL = model_name
-        logger.info("[AI] Model '%s' ready in %.1fs", model_name, time.time() - t0)
-        return _AI_SESSION
+        try:
+            sess = allin1_infer.AllInOneSession(model=model_name, device=target_device)
+            if hasattr(sess, "__enter__"):
+                sess.__enter__()
+            _AI_SESSION = sess
+            _AI_SESSION_MODEL = model_name
+            _AI_SESSION_DEVICE = target_device
+            logger.info("[AI] Model '%s' ready on %s in %.1fs", model_name, dev_label, time.time() - t0)
+            return _AI_SESSION
+        except Exception as exc:
+            if target_device == "cuda":
+                logger.warning("[AI] CUDA session init failed (%s) — falling back cleanly to CPU!", exc)
+                target_device = "cpu"
+                sess = allin1_infer.AllInOneSession(model=model_name, device="cpu")
+                if hasattr(sess, "__enter__"):
+                    sess.__enter__()
+                _AI_SESSION = sess
+                _AI_SESSION_MODEL = model_name
+                _AI_SESSION_DEVICE = "cpu"
+                return _AI_SESSION
+            raise
 
     _AI_SESSION = allin1_infer
     _AI_SESSION_MODEL = model_name
+    _AI_SESSION_DEVICE = target_device
     return _AI_SESSION
 
 
@@ -188,11 +259,21 @@ def _run_allin1_inference(file_path: Path, model_name: str = "harmonix-fold0") -
             if "overwrite" in sig_params:
                 call_kwargs["overwrite"] = True
             if "device" in sig_params and fn is not getattr(session, "infer", None):
-                call_kwargs["device"] = "cpu"
+                call_kwargs["device"] = _AI_SESSION_DEVICE or get_ai_device_info()["device"]
 
-            _set_ai_stage(f"Running HTDemucs & {model_name} AI...")
-            logger.info("[AI] Running neural structure analysis on '%s' (model=%s, kwargs=%s)...", file_path.name, model_name, sorted(call_kwargs.keys()))
-            res = fn(str(wav_path), **call_kwargs)
+            active_dev = _AI_SESSION_DEVICE or get_ai_device_info()["device"]
+            dev_tag = "GPU CUDA" if active_dev == "cuda" else "CPU"
+            _set_ai_stage(f"Running HTDemucs & {model_name} AI ({dev_tag})...")
+            logger.info("[AI] Running neural structure analysis on '%s' (model=%s, device=%s, kwargs=%s)...", file_path.name, model_name, active_dev, sorted(call_kwargs.keys()))
+            try:
+                res = fn(str(wav_path), **call_kwargs)
+            finally:
+                if active_dev == "cuda":
+                    try:
+                        import torch
+                        torch.cuda.empty_cache()
+                    except Exception:
+                        pass
             if isinstance(res, (list, tuple)) and res:
                 res = res[0]
 
@@ -582,16 +663,19 @@ def _get_total_ram_gb() -> float:
 
 def _choose_ai_parallelism(model_name: str) -> tuple[int, int]:
     """
-    Choose optimal (num_workers, threads_per_worker) for the host CPU & RAM:
-    - fast-librosa: up to 6 parallel processes (true 4x-5x speedup on 6c/12t Xeon!).
-    - Deep AI (harmonix-*): 2 parallel processes x 3 PyTorch threads on >=8-thread / >=12GB RAM hosts
-      (eliminates FFmpeg/post-processing idle gaps while saturating all 6 physical cores cleanly!).
+    Choose optimal (num_workers, threads_per_worker) for the host CPU/GPU & RAM:
+    - fast-librosa: up to 6 parallel CPU processes (true 4x-5x speedup on multi-core CPUs).
+    - Deep AI on NVIDIA CUDA GPU: 1 warm in-process GPU session (keeps HTDemucs + Harmonix hot in VRAM,
+      avoids duplicate VRAM allocation / OOM on 6 GB cards like RTX 2060, and achieves ~10x speedup!).
+    - Deep AI on CPU: 2 parallel processes x 3 PyTorch threads on >=8-thread / >=12GB RAM hosts.
     """
     cpu_cnt = os.cpu_count() or 4
     ram_gb = _get_total_ram_gb()
     if model_name == "fast-librosa":
         workers = max(2, min(6, cpu_cnt // 2 if cpu_cnt >= 4 else 1))
         return workers, 1
+    if get_ai_device_info()["device"] == "cuda":
+        return 1, max(1, min(4, cpu_cnt // 2))
     if cpu_cnt >= 8 and ram_gb >= 12.0:
         threads_each = max(2, min(4, cpu_cnt // 4))
         return 2, threads_each
@@ -875,6 +959,7 @@ def start_ai_structure_job(
 
 def get_ai_structure_job_status() -> dict[str, Any]:
     ok, err = is_ai_structure_available()
+    dev = get_ai_device_info()
     with _AI_JOB_LOCK:
         st = dict(_AI_JOB)
     total = st["total"] or 0
@@ -883,6 +968,11 @@ def get_ai_structure_job_status() -> dict[str, Any]:
     st["track_elapsed_sec"] = int(time.time() - st["track_started_at"]) if (st["running"] and st.get("track_started_at")) else 0
     st["ai_available"] = ok
     st["ai_error"] = err
+    st["device"] = dev["device"]
+    st["gpu_available"] = dev["gpu_available"]
+    st["gpu_name"] = dev["gpu_name"]
+    st["vram_gb"] = dev["vram_gb"]
+    st["cuda_version"] = dev["cuda_version"]
     return st
 
 

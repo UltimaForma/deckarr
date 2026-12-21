@@ -22,6 +22,18 @@ jobs:
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: cpu
+            pytorch_index: https://download.pytorch.org/whl/cpu
+            latest_tag: latest
+            version_suffix: ""
+          - variant: cuda
+            pytorch_index: https://download.pytorch.org/whl/cu124
+            latest_tag: cuda
+            version_suffix: "-cuda"
 
     steps:
       - name: Checkout repository
@@ -60,17 +72,19 @@ jobs:
             org.opencontainers.image.description=Electronic music *arr manager & Dual-Deck AI DJ player
             org.opencontainers.image.version=${{ steps.app_version.outputs.version }}
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=${{ steps.app_version.outputs.version }},enable={{is_default_branch}}
-            type=sha,prefix=sha-
+            type=raw,value=${{ matrix.latest_tag }},enable={{is_default_branch}}
+            type=raw,value=${{ steps.app_version.outputs.version }}${{ matrix.version_suffix }},enable={{is_default_branch}}
+            type=sha,prefix=sha-,suffix=${{ matrix.version_suffix }}
 
-      - name: Build and push Docker image
+      - name: Build and push Docker image (${{ matrix.variant }})
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64
           push: true
+          build-args: |
+            PYTORCH_INDEX=${{ matrix.pytorch_index }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.variant }}
+          cache-to: type=gha,scope=${{ matrix.variant }},mode=max
