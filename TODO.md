@@ -9,6 +9,7 @@
 - [ ] **Live Mix Recording (`🔴 Rec Mix` + `.cue` Tracklist):** Record an Auto-DJ session as a continuous mix with automatic `.cue` timestamps for playback in the car or Plexamp.
 
 ### 🎵 Library, Export & Controls
+- [ ] **Artist Discography Browser from Loose Tracks:** Click any artist in Loose Tracks to view their full Discogs / MusicBrainz discography (singles, EPs, remixes & albums) and directly search/download individual loose tracks or full albums.
 - [ ] **"Start DJ Radio from this Track" & Smart Crates:** Launch a harmonic DJ set with 1 click from any track + saved smart filter crates (BPM/Key/Year/FLAC/AI).
 - [ ] **Rekordbox XML & M3U8 Export:** Export all analyzed BPMs, Camelot Keys, AI downbeats, and IN/OUT cuepoints to `rekordbox.xml` / `.m3u8`.
 
