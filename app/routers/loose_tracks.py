@@ -19,6 +19,8 @@ from app.schemas import (
     BatchDeleteLooseTracksRequest,
     CurateTracksRequest,
     DeleteLooseTrackRequest,
+    LooseTrackGrabRequest,
+    SearchCandidateOut,
 )
 from app.services.audio_analyzer import (
     analyze_audio_file,
@@ -916,3 +918,129 @@ def clear_pasted_dj_transitions(db: Session = Depends(get_db)) -> dict[str, Any]
     )
     db.commit()
     return {"ok": True, "deleted_edges": deleted}
+
+
+# --- Artist Discography Browser (Discogs + MusicBrainz) & Direct Loose Track Search/Download ---
+
+
+class AddDiscographyAlbumRequest(BaseModel):
+    artist: str = Field(..., min_length=1)
+    title: str = Field(..., min_length=1)
+    year: Optional[int] = None
+    label: str = ""
+    cover_url: str = ""
+    release_type: str = "Album"
+    discogs_artist_id: Optional[int] = None
+    musicbrainz_artist_id: Optional[str] = None
+    discogs_master_id: Optional[int] = None
+    discogs_release_id: Optional[int] = None
+    musicbrainz_release_group_id: Optional[str] = None
+
+
+@router.get("/artists/discography")
+async def get_artist_discography(
+    artist: str = Query(..., min_length=1, description="Artist name (e.g. from Loose Tracks)"),
+    discogs_artist_id: Optional[int] = Query(None),
+    musicbrainz_artist_id: Optional[str] = Query(None),
+    refresh: bool = Query(False),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Fetch full Discogs + MusicBrainz discography (Albums, Singles/EPs, Remixes, Compilations) with local ownership status."""
+    from app.services.metadata.discography import fetch_artist_discography
+
+    try:
+        return await fetch_artist_discography(
+            db=db,
+            artist_name=artist,
+            discogs_artist_id=discogs_artist_id,
+            musicbrainz_artist_id=musicbrainz_artist_id,
+            force_refresh=refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Artist discography lookup failed for '%s': %s", artist, exc)
+        raise HTTPException(status_code=500, detail=f"Discography lookup failed: {exc}")
+
+
+@router.get("/artists/discography/tracks")
+async def get_discography_release_tracks(
+    discogs_master_id: Optional[int] = Query(None),
+    discogs_release_id: Optional[int] = Query(None),
+    musicbrainz_release_group_id: Optional[str] = Query(None),
+    artist: str = Query(""),
+    title: str = Query(""),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Expand tracklist for a single/EP/remix/album from Discogs or MusicBrainz and flag tracks already in Loose Tracks."""
+    from app.services.metadata.discography import fetch_discography_release_tracks
+
+    return await fetch_discography_release_tracks(
+        db=db,
+        discogs_master_id=discogs_master_id,
+        discogs_release_id=discogs_release_id,
+        musicbrainz_release_group_id=musicbrainz_release_group_id,
+        artist_name=artist,
+        release_title=title,
+    )
+
+
+@router.post("/artists/discography/add-album")
+def add_discography_album_to_library(
+    payload: AddDiscographyAlbumRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Ensure Artist + Album exist in Artist Albums library so user can immediately search/download full albums."""
+    from app.services.metadata.discography import ensure_artist_album_in_library
+
+    try:
+        return ensure_artist_album_in_library(
+            db=db,
+            artist_name=payload.artist,
+            album_title=payload.title,
+            year=payload.year,
+            label=payload.label,
+            cover_url=payload.cover_url,
+            release_type=payload.release_type,
+            discogs_artist_id=payload.discogs_artist_id,
+            musicbrainz_artist_id=payload.musicbrainz_artist_id,
+            discogs_master_id=payload.discogs_master_id,
+            discogs_release_id=payload.discogs_release_id,
+            musicbrainz_release_group_id=payload.musicbrainz_release_group_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/loose-tracks/search", response_model=list[SearchCandidateOut])
+async def search_loose_track_endpoint(
+    artist: str = Query(""),
+    title: str = Query(""),
+    q: str = Query(""),
+    db: Session = Depends(get_db),
+):
+    """Interactive indexer search (Soulseek/slskd + Prowlarr/Torznab/Newznab) for an individual Loose Track / Single / EP / Remix."""
+    from app.services.indexers.search_manager import search_loose_track_candidates
+
+    candidates = await search_loose_track_candidates(db, artist=artist, track_title=title, custom_query=q)
+    return [SearchCandidateOut(**c) for c in candidates]
+
+
+@router.post("/loose-tracks/grab")
+async def grab_loose_track_endpoint(
+    payload: LooseTrackGrabRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Send a chosen Loose Track / Single / EP / Remix candidate to the download client for auto-import into Loose Tracks."""
+    from app.services.indexers.search_manager import grab_loose_track_candidate
+
+    try:
+        dl = await grab_loose_track_candidate(
+            db=db,
+            artist=payload.artist,
+            track_title=payload.title,
+            candidate=payload.candidate.model_dump(),
+        )
+        return {"ok": True, "download_id": dl.id, "title": dl.title}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

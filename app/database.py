@@ -188,6 +188,53 @@ def _migrate_v1_to_v1_1() -> None:
                 conn.execute(text("ALTER TABLE audio_analysis_cache ADD COLUMN ai_analyzed BOOLEAN DEFAULT 0"))
             conn.commit()
 
+        if "download_items" in tables:
+            dl_info = conn.execute(text("PRAGMA table_info(download_items)")).fetchall()
+            rel_col = next((row for row in dl_info if row[1] == "release_id"), None)
+            if rel_col is not None and int(rel_col[3] or 0) == 1:
+                logger.info("Migrating `download_items` table: making release_id nullable for Loose Track downloads")
+                conn.execute(text("PRAGMA foreign_keys=OFF"))
+                conn.execute(text("""
+                    CREATE TABLE download_items_v211 (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        release_id INTEGER REFERENCES releases(id) ON DELETE CASCADE,
+                        download_client_id INTEGER REFERENCES download_clients(id) ON DELETE SET NULL,
+                        external_id VARCHAR(255) DEFAULT '',
+                        title VARCHAR(512) NOT NULL,
+                        protocol VARCHAR(32) DEFAULT 'torrent',
+                        indexer_name VARCHAR(120) DEFAULT '',
+                        quality VARCHAR(64) DEFAULT '',
+                        size_bytes INTEGER DEFAULT 0,
+                        progress FLOAT DEFAULT 0.0,
+                        status VARCHAR(32) DEFAULT 'queued',
+                        download_path VARCHAR(1024) DEFAULT '',
+                        error_message TEXT DEFAULT '',
+                        metadata_json TEXT DEFAULT '{}',
+                        created_at DATETIME,
+                        updated_at DATETIME
+                    )
+                """))
+                conn.execute(text("""
+                    INSERT INTO download_items_v211 (
+                        id, release_id, download_client_id, external_id, title,
+                        protocol, indexer_name, quality, size_bytes, progress,
+                        status, download_path, error_message, metadata_json,
+                        created_at, updated_at
+                    )
+                    SELECT
+                        id, release_id, download_client_id, external_id, title,
+                        protocol, indexer_name, quality, size_bytes, progress,
+                        status, download_path, error_message, metadata_json,
+                        created_at, updated_at
+                    FROM download_items
+                """))
+                conn.execute(text("DROP TABLE download_items"))
+                conn.execute(text("ALTER TABLE download_items_v211 RENAME TO download_items"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_download_items_release_id ON download_items(release_id)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_download_items_external_id ON download_items(external_id)"))
+                conn.execute(text("PRAGMA foreign_keys=ON"))
+                conn.commit()
+
 
 def init_db() -> None:
     """Create/migrate tables and seed default quality profiles & app settings."""

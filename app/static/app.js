@@ -4349,8 +4349,9 @@ function changeLooseMinSim(val) {
 async function renderLooseTracks(forceReload = false) {
   setHeader(
     "Loose Tracks",
-    "Browse curated tracks, launch Beatmatched DJ Mixes, or click any card below to inspect duplicates — nothing is ever auto-deleted.",
+    "Browse curated tracks, click any artist to explore their full discography, or launch Beatmatched DJ Mixes — nothing is ever auto-deleted.",
     `
+      <button class="btn" onclick="openArtistDiscographyPrompt()" title="Browse any artist's full Discogs / MusicBrainz discography (singles, EPs, remixes &amp; albums)">&#127908; Artist Discography</button>
       <button class="btn btn-primary" onclick="renderLooseTracks(true)">&#8635; Rescan Loose Tracks</button>
     `
   );
@@ -5338,7 +5339,13 @@ function paintLooseTable(preserveScroll = false, savedY = 0) {
                   <button class="btn btn-sm" onclick="playLooseTrackAt(${idx})" title="Play from here">&#9654;</button>
                 </td>
                 <td>
-                  <div style="font-weight:600;">${esc(t.artist)} — ${esc(t.title)}</div>
+                  <div style="font-weight:600;">
+                    ${
+                      t.artist && t.artist.toLowerCase() !== "unknown artist"
+                        ? `<button type="button" class="artist-discog-link" onclick="openArtistDiscographyModal(${jsStr(t.artist)})" title="View full Discogs &amp; MusicBrainz discography for ${esc(t.artist)}">${esc(t.artist)}</button>`
+                        : esc(t.artist)
+                    } — ${esc(t.title)}
+                  </div>
                   <div class="muted" style="font-size:0.74rem;">${esc(t.file_name)}</div>
                 </td>
                 <td style="white-space:nowrap;">
@@ -5726,6 +5733,826 @@ async function deleteSelectedLooseTracks() {
     }
   } catch (err) {
     toast(err.message, "error");
+  }
+}
+
+/* --- 5b. Artist Discography Browser (Discogs + MusicBrainz) --- */
+
+const _discogState = {
+  data: null,
+  category: "all",
+  filterText: "",
+  hideOwned: false,
+  expanded: {},      // key -> boolean
+  trackCache: {},    // key -> { tracks, label, catalog_number }
+  loadingTracks: {}, // key -> boolean
+  searchCandidates: [],
+  searchCtx: null,   // { mode: "loose" | "album", artist, title, query, releaseId }
+  showAlts: false,
+};
+
+function _discogItemKey(item, idx) {
+  return (
+    (item.discogs_master_id ? `dm:${item.discogs_master_id}` : "") ||
+    (item.discogs_release_id ? `dr:${item.discogs_release_id}` : "") ||
+    (item.musicbrainz_release_group_id ? `mb:${item.musicbrainz_release_group_id}` : "") ||
+    `idx:${idx}`
+  );
+}
+
+function openArtistDiscographyPrompt() {
+  // Collect top artists from Loose Tracks so the user can jump straight in with 1 click!
+  const counts = new Map();
+  for (const t of _looseReport?.tracks || []) {
+    const raw = (t.artist || "").trim();
+    if (!raw || raw.toLowerCase() === "unknown artist" || raw.toLowerCase() === "various artists") continue;
+    counts.set(raw, (counts.get(raw) || 0) + 1);
+  }
+  const topArtists = Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 24);
+
+  openModal(
+    "🎤 Artist Discography Browser",
+    "Browse any artist's full Discogs & MusicBrainz discography (Albums, Singles, EPs & Remixes) and search/download directly.",
+    `
+      <div class="discog-search-bar">
+        <input type="text" id="discog-prompt-input" placeholder="Type any artist name (e.g. Ferry Corsten, Armin van Buuren, Gouryella)..." onkeydown="if(event.key==='Enter'){submitArtistDiscographyPrompt();}" />
+        <button class="btn btn-primary" onclick="submitArtistDiscographyPrompt()">&#128269; Browse</button>
+      </div>
+      ${
+        topArtists.length
+          ? `<div style="margin-top:12px;">
+              <div class="muted" style="font-size:0.78rem;margin-bottom:8px;">Top artists in your Loose Tracks (click to open):</div>
+              <div class="discog-chips">
+                ${topArtists
+                  .map(
+                    ([name, cnt]) =>
+                      `<button type="button" class="discog-chip-btn" onclick="openArtistDiscographyModal(${jsStr(name)})">${esc(name)} <span class="muted">(${cnt})</span></button>`
+                  )
+                  .join("")}
+              </div>
+            </div>`
+          : ""
+      }
+    `,
+    `<button class="btn" onclick="closeModal()">Close</button>`
+  );
+  setTimeout(() => document.getElementById("discog-prompt-input")?.focus(), 40);
+}
+
+function submitArtistDiscographyPrompt() {
+  const val = (document.getElementById("discog-prompt-input")?.value || "").trim();
+  if (!val) return toast("Please enter an artist name.", "error");
+  openArtistDiscographyModal(val);
+}
+
+async function openArtistDiscographyModal(artistName, opts = {}) {
+  const query = (artistName || "").trim();
+  if (!query) return openArtistDiscographyPrompt();
+
+  _discogState.searchCtx = null;
+  _discogState.category = opts.preserveCategory ? _discogState.category : "all";
+  _discogState.filterText = "";
+  _discogState.expanded = {};
+  _discogState.showAlts = false;
+
+  openModal(
+    `🎤 ${query} — Discography`,
+    "Fetching full Discogs & MusicBrainz discography (Albums, Singles, EPs & Remixes)...",
+    `<div class="loading-state">Loading Discogs &amp; MusicBrainz discography for <strong>${esc(query)}</strong>...</div>`,
+    `<button class="btn" onclick="closeModal()">Close</button>`
+  );
+
+  const qs = new URLSearchParams({ artist: query });
+  if (opts.discogsArtistId) qs.set("discogs_artist_id", String(opts.discogsArtistId));
+  if (opts.musicbrainzArtistId) qs.set("musicbrainz_artist_id", String(opts.musicbrainzArtistId));
+  if (opts.refresh) qs.set("refresh", "true");
+
+  try {
+    const data = await api(`/api/artists/discography?${qs.toString()}`);
+    _discogState.data = data;
+    _renderArtistDiscographyModal();
+  } catch (err) {
+    document.getElementById("modal-subtitle").textContent = "Discography lookup failed";
+    document.getElementById("modal-body").innerHTML = `
+      <div class="empty-state">
+        <div style="margin-bottom:10px;">Could not load discography for <strong>${esc(query)}</strong>: ${esc(err.message)}</div>
+        <button class="btn btn-primary" onclick="openArtistDiscographyPrompt()">Try another artist</button>
+      </div>`;
+  }
+}
+
+function _renderArtistDiscographyModal() {
+  const data = _discogState.data;
+  if (!data) return;
+  _discogState.searchCtx = null;
+
+  const artist = data.artist || {};
+  const counts = data.counts || {};
+  const localLoose = data.local_loose_tracks || [];
+  const related = data.related_artists || [];
+  const aliases = artist.aliases || [];
+  const alts = data.alternatives || [];
+
+  document.getElementById("modal-title").textContent = `🎤 ${artist.name || artist.query || "Artist"} — Discography`;
+  document.getElementById("modal-subtitle").textContent =
+    `${counts.all || 0} releases (${counts.album || 0} Albums • ${counts.single_ep || 0} Singles/EPs • ${counts.remix || 0} Remixes) • Sources: ${(data.sources_used || []).join(" + ") || "none"}${data.cached ? " (cached)" : ""}`;
+
+  const body = document.getElementById("modal-body");
+  const footer = document.getElementById("modal-footer");
+
+  const avatarHtml = artist.cover_url
+    ? `<img class="discog-avatar" src="${esc(artist.cover_url)}" alt="${esc(artist.name)}" onerror="this.outerHTML='<div class=\\'discog-avatar\\'>&#127908;</div>'" />`
+    : `<div class="discog-avatar">&#127908;</div>`;
+
+  const extLinks = [
+    artist.discogs_url
+      ? `<a class="btn btn-sm" href="${esc(artist.discogs_url)}" target="_blank" rel="noopener">Discogs &#8599;</a>`
+      : "",
+    artist.musicbrainz_url
+      ? `<a class="btn btn-sm" href="${esc(artist.musicbrainz_url)}" target="_blank" rel="noopener">MusicBrainz &#8599;</a>`
+      : "",
+    artist.in_library && artist.library_series_id
+      ? `<button class="btn btn-sm btn-success" onclick="closeModal();navigate('series-detail', { seriesId: ${artist.library_series_id} })">&#128191; Open in Artist Albums (${artist.library_imported_albums || 0}/${artist.library_total_albums || 0})</button>`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("");
+
+  const switchChips = [];
+  for (const relName of related) {
+    switchChips.push(
+      `<button type="button" class="discog-chip-btn" onclick="openArtistDiscographyModal(${jsStr(relName)})">&#128100; ${esc(relName)}</button>`
+    );
+  }
+  for (const al of aliases.slice(0, 8)) {
+    if (!al || !al.name) continue;
+    switchChips.push(
+      `<button type="button" class="discog-chip-btn" onclick="openArtistDiscographyModal(${jsStr(al.name)}, { discogsArtistId: ${al.id ? Number(al.id) : "null"} })" title="Discogs alias of ${esc(artist.name)}">&#127991; ${esc(al.name)}</button>`
+    );
+  }
+
+  body.innerHTML = `
+    <div class="discog-search-bar">
+      <input type="text" id="discog-jump-input" value="${esc(artist.name || "")}" placeholder="Switch to another artist..." onkeydown="if(event.key==='Enter'){openArtistDiscographyModal(this.value);}" />
+      <button class="btn btn-sm btn-primary" onclick="openArtistDiscographyModal(document.getElementById('discog-jump-input').value)">Go</button>
+      <button class="btn btn-sm" onclick="openArtistDiscographyModal(${jsStr(artist.name || artist.query)}, { discogsArtistId: ${artist.discogs_artist_id ? Number(artist.discogs_artist_id) : "null"}, musicbrainzArtistId: ${artist.musicbrainz_artist_id ? jsStr(artist.musicbrainz_artist_id) : "null"}, refresh: true, preserveCategory: true })" title="Bypass cache and fetch fresh data from Discogs &amp; MusicBrainz">&#8635; Refresh</button>
+      ${
+        alts.length
+          ? `<button class="btn btn-sm" onclick="_discogState.showAlts=!_discogState.showAlts;_renderArtistDiscographyModal()" title="Pick a different Discogs/MusicBrainz artist match">Wrong artist? (${alts.length})</button>`
+          : ""
+      }
+    </div>
+
+    <div class="discog-hero">
+      ${avatarHtml}
+      <div class="discog-hero-body">
+        <div class="discog-hero-title-row">
+          <div class="discog-hero-title">${esc(artist.name || "Unknown Artist")}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">${extLinks}</div>
+        </div>
+        <div class="discog-chips" style="margin-top:6px;">
+          <span class="badge ${localLoose.length ? "badge-imported" : "badge-unmonitored"}">&#127925; ${localLoose.length} Loose Track${localLoose.length === 1 ? "" : "s"} owned</span>
+          ${
+            artist.in_library
+              ? `<span class="badge badge-downloading">&#128191; ${artist.library_imported_albums || 0} Album(s) in Library</span>`
+              : `<span class="badge badge-unmonitored">Not in Artist Albums yet</span>`
+          }
+          ${(artist.genres || []).slice(0, 5).map((g) => `<span class="chip">${esc(g)}</span>`).join("")}
+        </div>
+        ${artist.profile ? `<div class="discog-bio">${esc(artist.profile)}${artist.profile.length >= 415 ? "…" : ""}</div>` : ""}
+        ${
+          switchChips.length
+            ? `<div class="discog-chips">
+                <span class="muted" style="font-size:0.74rem;">Aliases &amp; Collaborators:</span>
+                ${switchChips.join("")}
+              </div>`
+            : ""
+        }
+        ${
+          _discogState.showAlts && alts.length
+            ? `<div class="discog-alt-list">
+                <span class="muted" style="font-size:0.75rem;width:100%;">Switch to another matching artist:</span>
+                ${alts
+                  .map(
+                    (a) =>
+                      `<button type="button" class="discog-chip-btn" onclick="openArtistDiscographyModal(${jsStr(a.name)}, { discogsArtistId: ${a.discogs_artist_id ? Number(a.discogs_artist_id) : "null"}, musicbrainzArtistId: ${a.musicbrainz_artist_id ? jsStr(a.musicbrainz_artist_id) : "null"} })">${esc(a.name)} <span class="muted">(${esc(a.source)}${a.description ? ` • ${esc(a.description.slice(0, 36))}` : ""})</span></button>`
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+      </div>
+    </div>
+
+    <div class="discog-controls">
+      <div class="pill-group" id="discog-cat-pills">
+        <button class="pill-btn ${_discogState.category === "all" ? "active" : ""}" onclick="setDiscogCategory('all')">All (${counts.all || 0})</button>
+        <button class="pill-btn ${_discogState.category === "single_ep" ? "active" : ""}" onclick="setDiscogCategory('single_ep')">&#127925; Singles &amp; EPs (${counts.single_ep || 0})</button>
+        <button class="pill-btn ${_discogState.category === "album" ? "active" : ""}" onclick="setDiscogCategory('album')">&#128191; Albums (${counts.album || 0})</button>
+        <button class="pill-btn ${_discogState.category === "remix" ? "active" : ""}" onclick="setDiscogCategory('remix')">&#127899; Remixes (${counts.remix || 0})</button>
+        ${
+          (counts.compilation || 0) > 0
+            ? `<button class="pill-btn ${_discogState.category === "compilation" ? "active" : ""}" onclick="setDiscogCategory('compilation')">&#128230; Compilations (${counts.compilation})</button>`
+            : ""
+        }
+        <button class="pill-btn ${_discogState.category === "owned_loose" ? "active" : ""}" onclick="setDiscogCategory('owned_loose')">&#9989; In Loose (${localLoose.length})</button>
+      </div>
+      <div class="discog-filter-row">
+        <input type="text" id="discog-filter-input" value="${esc(_discogState.filterText)}" placeholder="Filter by title, year, or label..." oninput="setDiscogFilter(this.value)" />
+        ${
+          _discogState.category !== "owned_loose"
+            ? `<label style="display:flex;align-items:center;gap:6px;font-size:0.8rem;cursor:pointer;color:var(--text-muted);">
+                <input type="checkbox" ${_discogState.hideOwned ? "checked" : ""} onchange="toggleDiscogHideOwned(this.checked)" style="width:auto;" />
+                <span>Hide already owned</span>
+              </label>`
+            : ""
+        }
+      </div>
+    </div>
+
+    <div id="discog-list-wrap"></div>
+  `;
+
+  footer.innerHTML = `<button class="btn" onclick="closeModal()">Close</button>`;
+  _paintDiscogItemsList();
+}
+
+function setDiscogCategory(cat) {
+  _discogState.category = cat;
+  _renderArtistDiscographyModal();
+}
+
+function setDiscogFilter(val) {
+  _discogState.filterText = val || "";
+  _paintDiscogItemsList();
+}
+
+function toggleDiscogHideOwned(checked) {
+  _discogState.hideOwned = Boolean(checked);
+  _paintDiscogItemsList();
+}
+
+function _paintDiscogItemsList() {
+  const wrap = document.getElementById("discog-list-wrap");
+  const data = _discogState.data;
+  if (!wrap || !data) return;
+
+  const artist = data.artist || {};
+  const needle = (_discogState.filterText || "").trim().toLowerCase();
+
+  // Special tab: show all tracks by this artist currently in the user's Loose Tracks folder
+  if (_discogState.category === "owned_loose") {
+    let owned = [...(data.local_loose_tracks || [])];
+    if (needle) {
+      owned = owned.filter(
+        (t) =>
+          (t.artist || "").toLowerCase().includes(needle) ||
+          (t.title || "").toLowerCase().includes(needle) ||
+          (t.format || "").toLowerCase().includes(needle)
+      );
+    }
+    if (!owned.length) {
+      wrap.innerHTML = `<div class="empty-state">No Loose Tracks found for <strong>${esc(artist.name)}</strong> matching this filter.</div>`;
+      return;
+    }
+    wrap.innerHTML = `
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Play</th><th>Artist &amp; Title</th><th>BPM / Key</th><th>Format</th><th>Length</th></tr></thead>
+          <tbody>
+            ${owned
+              .map(
+                (t) => `
+                <tr>
+                  <td><button class="btn btn-sm" onclick="playDiscogOwnedTrack(${jsStr(t.file_path)}, ${jsStr(`${t.artist} — ${t.title}`)}, ${jsStr(t.format || "")}, ${t.bpm || "null"})">&#9654;</button></td>
+                  <td><div style="font-weight:600;">${esc(t.artist)} — ${esc(t.title)}</div><div class="muted" style="font-size:0.74rem;">${esc(t.file_name || "")}</div></td>
+                  <td>${t.bpm ? `<span class="badge badge-downloading">${esc(t.bpm)}</span>` : "—"} ${t.camelot_key ? `<span class="badge badge-unmixed">${esc(t.camelot_key)}</span>` : ""}</td>
+                  <td><span class="chip">${esc(t.format || "—")}</span></td>
+                  <td style="font-family:monospace;">${formatDurationSec(t.duration_sec || 0)}</td>
+                </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>`;
+    return;
+  }
+
+  let items = (data.items || []).map((item, idx) => ({ item, idx }));
+  if (_discogState.category !== "all") {
+    items = items.filter(({ item }) => item.category === _discogState.category);
+  }
+  if (_discogState.hideOwned) {
+    items = items.filter(({ item }) => !item.in_loose_tracks && item.library_status !== "imported" && item.library_status !== "curated");
+  }
+  if (needle) {
+    items = items.filter(({ item }) => {
+      const hay = `${item.title || ""} ${item.artist || ""} ${item.year || ""} ${item.label || ""} ${item.format || ""}`.toLowerCase();
+      return hay.includes(needle);
+    });
+  }
+
+  if (!items.length) {
+    wrap.innerHTML = `<div class="empty-state">No discography items match this filter.</div>`;
+    return;
+  }
+
+  const MAX_SHOW = 200;
+  const shown = items.slice(0, MAX_SHOW);
+
+  wrap.innerHTML = `
+    <div class="discog-list">
+      ${shown
+        .map(({ item, idx }) => {
+          const key = _discogItemKey(item, idx);
+          const isExpanded = Boolean(_discogState.expanded[key]);
+          const isLoadingTr = Boolean(_discogState.loadingTracks[key]);
+          const trData = _discogState.trackCache[key];
+          const isAlbumLike = item.category === "album" || item.category === "compilation";
+          const isOwned = Boolean(item.in_loose_tracks || item.library_status === "imported" || item.library_status === "curated");
+          const firstMatch = (item.loose_matches || [])[0];
+
+          const typeBadgeClass =
+            item.category === "album"
+              ? "badge-downloading"
+              : item.category === "remix"
+                ? "badge-unmixed"
+                : item.category === "compilation"
+                  ? "badge-curated"
+                  : "badge-unmonitored";
+
+          const coverHtml = item.cover_url
+            ? `<img class="discog-cover" src="${esc(item.cover_url)}" loading="lazy" alt="" onerror="this.outerHTML='<div class=\\'discog-cover\\'>${isAlbumLike ? "&#128191;" : "&#127925;"}</div>'" />`
+            : `<div class="discog-cover">${isAlbumLike ? "&#128191;" : "&#127925;"}</div>`;
+
+          // Search query defaults for Single/EP vs Remix
+          const searchArtist = item.category === "remix" ? item.artist || artist.name : artist.name;
+          const searchTitle =
+            item.category === "remix" && !item.title.toLowerCase().includes((artist.name || "").toLowerCase())
+              ? `${item.title} ${artist.name} Remix`
+              : item.title;
+
+          let ownedBadgeHtml = "";
+          if (item.library_status === "imported" || item.library_status === "curated") {
+            ownedBadgeHtml += `<span class="badge badge-imported">&#10003; Album Owned${item.library_quality ? ` (${esc(item.library_quality)})` : ""}</span>`;
+          } else if (item.library_status === "downloading") {
+            ownedBadgeHtml += `<span class="badge badge-downloading">&#8645; Downloading</span>`;
+          } else if (item.library_status === "wanted") {
+            ownedBadgeHtml += `<span class="badge badge-wanted">Wanted</span>`;
+          }
+          if (item.in_loose_tracks && firstMatch) {
+            const extraCnt = (item.loose_matches || []).length > 1 ? ` +${item.loose_matches.length - 1}` : "";
+            ownedBadgeHtml += ` <span class="badge badge-imported" title="${esc(item.loose_matches.map((m) => `${m.artist} — ${m.title} [${m.format}]`).join("\n"))}">&#10003; In Loose (${esc(firstMatch.format || "Audio")}${extraCnt})</span>`;
+          }
+
+          let tracksHtml = "";
+          if (isExpanded) {
+            if (isLoadingTr) {
+              tracksHtml = `<div class="discog-tracklist"><div class="muted" style="font-size:0.8rem;">Loading tracklist from Discogs / MusicBrainz...</div></div>`;
+            } else if (trData && trData.tracks && trData.tracks.length) {
+              tracksHtml = `
+                <div class="discog-tracklist">
+                  ${
+                    trData.label || trData.catalog_number
+                      ? `<div class="muted" style="font-size:0.73rem;margin-bottom:6px;">${esc([trData.label, trData.catalog_number].filter(Boolean).join(" • "))}</div>`
+                      : ""
+                  }
+                  ${trData.tracks
+                    .map((tr) => {
+                      const lm = (tr.loose_matches || [])[0];
+                      const trArtist = tr.artist || artist.name;
+                      const trLabel = `${trArtist} — ${tr.title}`;
+                      return `
+                        <div class="discog-track-row">
+                          <div style="min-width:0;flex:1;">
+                            <span class="muted" style="font-family:monospace;margin-right:6px;">${esc(tr.number || "")}</span>
+                            <span style="font-weight:500;">${esc(tr.artist && tr.artist.toLowerCase() !== (artist.name || "").toLowerCase() ? `${tr.artist} — ${tr.title}` : tr.title)}</span>
+                            ${tr.duration_ms ? `<span class="muted" style="font-family:monospace;margin-left:6px;font-size:0.75rem;">${formatDurationMs(tr.duration_ms)}</span>` : ""}
+                            ${
+                              tr.in_loose_tracks && lm
+                                ? ` <span class="badge badge-imported" style="margin-left:4px;">&#10003; ${esc(lm.format || "In Loose")}</span>`
+                                : ""
+                            }
+                          </div>
+                          <div style="display:flex;gap:5px;flex-shrink:0;">
+                            ${
+                              tr.in_loose_tracks && lm
+                                ? `<button class="btn btn-sm" onclick="playDiscogOwnedTrack(${jsStr(lm.file_path)}, ${jsStr(trLabel)}, ${jsStr(lm.format || "")}, ${lm.bpm || "null"})" title="Play local copy">&#9654;</button>`
+                                : ""
+                            }
+                            <button class="btn btn-sm btn-primary" onclick="openDiscogTrackSearch(${jsStr(trArtist)}, ${jsStr(tr.title)})" title="Search indexers &amp; download directly to Loose Tracks">&#128269; Track</button>
+                          </div>
+                        </div>`;
+                    })
+                    .join("")}
+                </div>`;
+            } else {
+              tracksHtml = `<div class="discog-tracklist"><div class="muted" style="font-size:0.78rem;">No tracklist available on Discogs/MusicBrainz for this entry. Use <strong>Search</strong> directly!</div></div>`;
+            }
+          }
+
+          return `
+            <div class="discog-item ${isOwned ? "is-owned" : ""}">
+              <div class="discog-item-main">
+                ${coverHtml}
+                <div class="discog-item-info">
+                  <div class="discog-item-title">
+                    <span>${esc(item.title)}</span>
+                    <span class="badge ${typeBadgeClass}">${esc(item.release_type || item.category)}</span>
+                    ${item.year ? `<span class="chip">${item.year}</span>` : ""}
+                    ${ownedBadgeHtml}
+                  </div>
+                  <div class="discog-item-sub">
+                    ${item.category === "remix" && item.artist ? `<span>Original artist: <strong>${esc(item.artist)}</strong></span><span>&bull;</span>` : ""}
+                    ${item.label ? `<span>${esc(item.label)}</span>` : ""}
+                    ${item.format ? `<span>&bull; ${esc(item.format)}</span>` : ""}
+                    <span class="muted">(${(item.sources || []).map((s) => (s === "musicbrainz" ? "MB" : "Discogs")).join(" + ")})</span>
+                  </div>
+                </div>
+                <div class="discog-item-actions">
+                  ${
+                    firstMatch
+                      ? `<button class="btn btn-sm" onclick="playDiscogOwnedTrack(${jsStr(firstMatch.file_path)}, ${jsStr(`${firstMatch.artist} — ${firstMatch.title}`)}, ${jsStr(firstMatch.format || "")}, ${firstMatch.bpm || "null"})" title="Play local copy from Loose Tracks">&#9654;</button>`
+                      : ""
+                  }
+                  <button class="btn btn-sm" onclick="toggleDiscogReleaseTracks(${idx})" title="Expand tracklist &amp; mixes">
+                    ${isExpanded ? "&#9652; Tracks" : "&#9662; Tracks"}
+                  </button>
+                  ${
+                    isAlbumLike
+                      ? `
+                        <button class="btn btn-sm btn-primary" onclick="addDiscogAlbumToLibrary(${idx}, true)" title="Search indexers &amp; download full album into Artist Albums">&#128269; Album</button>
+                        ${
+                          !item.library_release_id
+                            ? `<button class="btn btn-sm" onclick="addDiscogAlbumToLibrary(${idx}, false)" title="Add album to Artist Albums as Wanted">&#10133; Add</button>`
+                            : ""
+                        }
+                      `
+                      : `<button class="btn btn-sm btn-primary" onclick="openDiscogTrackSearch(${jsStr(searchArtist)}, ${jsStr(searchTitle)})" title="Search Soulseek / Prowlarr / Usenet &amp; download to Loose Tracks">&#128269; Search</button>`
+                  }
+                </div>
+              </div>
+              ${tracksHtml}
+            </div>`;
+        })
+        .join("")}
+    </div>
+    ${
+      items.length > MAX_SHOW
+        ? `<div class="muted" style="text-align:center;margin-top:10px;font-size:0.78rem;">Showing first ${MAX_SHOW} of ${items.length} releases — use the filter box above to narrow down.</div>`
+        : ""
+    }
+  `;
+}
+
+function playDiscogOwnedTrack(filePath, label, format, bpm) {
+  playAudioPreview(filePath, label, format || "", bpm || null);
+}
+
+async function toggleDiscogReleaseTracks(idx) {
+  const data = _discogState.data;
+  if (!data || !data.items || !data.items[idx]) return;
+  const item = data.items[idx];
+  const key = _discogItemKey(item, idx);
+
+  if (_discogState.expanded[key]) {
+    _discogState.expanded[key] = false;
+    _paintDiscogItemsList();
+    return;
+  }
+
+  _discogState.expanded[key] = true;
+  if (_discogState.trackCache[key]) {
+    _paintDiscogItemsList();
+    return;
+  }
+
+  _discogState.loadingTracks[key] = true;
+  _paintDiscogItemsList();
+
+  const qs = new URLSearchParams({
+    artist: item.artist || data.artist?.name || "",
+    title: item.title || "",
+  });
+  if (item.discogs_master_id) qs.set("discogs_master_id", String(item.discogs_master_id));
+  if (item.discogs_release_id) qs.set("discogs_release_id", String(item.discogs_release_id));
+  if (item.musicbrainz_release_group_id) qs.set("musicbrainz_release_group_id", String(item.musicbrainz_release_group_id));
+
+  try {
+    const res = await api(`/api/artists/discography/tracks?${qs.toString()}`);
+    _discogState.trackCache[key] = res;
+  } catch (err) {
+    toast(`Could not load tracklist: ${err.message}`, "error");
+    _discogState.trackCache[key] = { tracks: [] };
+  } finally {
+    _discogState.loadingTracks[key] = false;
+    if (!_discogState.searchCtx) _paintDiscogItemsList();
+  }
+}
+
+async function openDiscogTrackSearch(artist, title, customQuery = "") {
+  const cleanArtist = (artist || "").trim();
+  const cleanTitle = (title || "").trim();
+  const effectiveQuery = (customQuery || `${cleanArtist} ${cleanTitle}`).trim();
+
+  _discogState.searchCtx = {
+    mode: "loose",
+    artist: cleanArtist,
+    title: cleanTitle,
+    query: effectiveQuery,
+    releaseId: null,
+  };
+  _discogState.searchCandidates = [];
+
+  document.getElementById("modal-title").textContent = `🔍 Search Loose Track — ${cleanArtist ? `${cleanArtist} — ` : ""}${cleanTitle}`;
+  document.getElementById("modal-subtitle").textContent = "Searching Soulseek (slskd), Prowlarr, Torznab & Newznab — grabs auto-import into Loose Tracks...";
+  document.getElementById("modal-body").innerHTML = `
+    <div class="discog-search-bar">
+      <button class="btn btn-sm" onclick="_renderArtistDiscographyModal()">&larr; Back to Discography</button>
+      <input type="text" id="discog-custom-q" value="${esc(effectiveQuery)}" placeholder="Refine search query..." onkeydown="if(event.key==='Enter'){openDiscogTrackSearch(${jsStr(cleanArtist)}, ${jsStr(cleanTitle)}, this.value);}" />
+      <button class="btn btn-sm btn-primary" onclick="openDiscogTrackSearch(${jsStr(cleanArtist)}, ${jsStr(cleanTitle)}, document.getElementById('discog-custom-q').value)">&#128269; Re-Search</button>
+    </div>
+    <div class="loading-state">Querying enabled indexers for <strong>${esc(effectiveQuery)}</strong>...</div>
+  `;
+  document.getElementById("modal-footer").innerHTML = `
+    <button class="btn" onclick="_renderArtistDiscographyModal()">&larr; Back to Discography</button>
+    <button class="btn" onclick="closeModal()">Close</button>
+  `;
+
+  try {
+    const qs = new URLSearchParams({ artist: cleanArtist, title: cleanTitle, q: effectiveQuery });
+    const candidates = await api(`/api/loose-tracks/search?${qs.toString()}`);
+    _discogState.searchCandidates = candidates;
+    document.getElementById("modal-subtitle").textContent = `Found ${candidates.length} candidate(s) — downloads will auto-import into Loose Tracks`;
+
+    const resultsHtml = candidates.length
+      ? `<div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Score</th>
+                <th>Track / Release Name</th>
+                <th>Indexer</th>
+                <th>Quality</th>
+                <th>Size</th>
+                <th>Peers</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${candidates
+                .map(
+                  (c, i) => `
+                  <tr>
+                    <td>
+                      <span class="badge ${c.rejected ? "badge-rejected" : "badge-imported"}" title="${esc([...(c.score_breakdown || []), ...(c.rejection_reasons || [])].join("\n"))}">
+                        ${c.score}${c.rejected ? " ✕" : ""}
+                      </span>
+                    </td>
+                    <td>
+                      <div style="font-weight:600;word-break:break-word;">${esc(c.title)}</div>
+                      ${
+                        c.rejection_reasons && c.rejection_reasons.length
+                          ? `<div style="color:var(--danger);font-size:0.75rem;">${esc(c.rejection_reasons.join(" • "))}</div>`
+                          : `<div class="muted" style="font-size:0.74rem;">${esc((c.score_breakdown || []).slice(0, 3).join(" • "))}</div>`
+                      }
+                    </td>
+                    <td>
+                      <div>${esc(c.indexer_name)}</div>
+                      <div class="muted">${esc(c.protocol)}</div>
+                    </td>
+                    <td><span class="chip">${esc(c.quality)}</span></td>
+                    <td>${formatBytes(c.size_bytes)}</td>
+                    <td>${c.seeders !== null && c.seeders !== undefined ? c.seeders : "—"}</td>
+                    <td>
+                      <button class="btn btn-sm ${c.rejected ? "" : "btn-primary"}" id="discog-grab-btn-${i}" onclick="grabDiscogLooseCandidate(${i})">Grab &#8594; Loose</button>
+                    </td>
+                  </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>`
+      : `<div class="empty-state">
+          No results found for <strong>${esc(effectiveQuery)}</strong>. Try simplifying the query above (e.g. removing mix/EP suffix) or check <strong>Settings → Indexers</strong>.
+        </div>`;
+
+    document.getElementById("modal-body").innerHTML = `
+      <div class="discog-search-bar">
+        <button class="btn btn-sm" onclick="_renderArtistDiscographyModal()">&larr; Back to Discography</button>
+        <input type="text" id="discog-custom-q" value="${esc(effectiveQuery)}" placeholder="Refine search query..." onkeydown="if(event.key==='Enter'){openDiscogTrackSearch(${jsStr(cleanArtist)}, ${jsStr(cleanTitle)}, this.value);}" />
+        <button class="btn btn-sm btn-primary" onclick="openDiscogTrackSearch(${jsStr(cleanArtist)}, ${jsStr(cleanTitle)}, document.getElementById('discog-custom-q').value)">&#128269; Re-Search</button>
+      </div>
+      ${resultsHtml}
+    `;
+  } catch (err) {
+    document.getElementById("modal-body").innerHTML = `
+      <div class="discog-search-bar">
+        <button class="btn btn-sm" onclick="_renderArtistDiscographyModal()">&larr; Back to Discography</button>
+      </div>
+      <div class="empty-state">Search error: ${esc(err.message)}</div>`;
+  }
+}
+
+async function grabDiscogLooseCandidate(idx) {
+  const ctx = _discogState.searchCtx;
+  const candidate = _discogState.searchCandidates[idx];
+  if (!ctx || !candidate) return;
+  const btn = document.getElementById(`discog-grab-btn-${idx}`);
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Sending...";
+  }
+  try {
+    const res = await api("/api/loose-tracks/grab", {
+      method: "POST",
+      body: JSON.stringify({ artist: ctx.artist, title: ctx.title, candidate }),
+    });
+    if (btn) {
+      btn.textContent = "✓ Queued";
+      btn.classList.remove("btn-primary");
+      btn.classList.add("btn-success");
+    }
+    toast(`Sent "${res.title}" to download client → will auto-import into Loose Tracks!`, "success");
+    refreshSystemStatus();
+  } catch (err) {
+    toast(err.message, "error");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Grab → Loose";
+    }
+  }
+}
+
+async function addDiscogAlbumToLibrary(idx, openSearchAfter = false) {
+  const data = _discogState.data;
+  if (!data || !data.items || !data.items[idx]) return;
+  const item = data.items[idx];
+  const artist = data.artist || {};
+
+  try {
+    const res = await api("/api/artists/discography/add-album", {
+      method: "POST",
+      body: JSON.stringify({
+        artist: artist.name || item.artist || "",
+        title: item.title,
+        year: item.year || null,
+        label: item.label || "",
+        cover_url: item.cover_url || "",
+        release_type: item.release_type || "Album",
+        discogs_artist_id: artist.discogs_artist_id || null,
+        musicbrainz_artist_id: artist.musicbrainz_artist_id || null,
+        discogs_master_id: item.discogs_master_id || null,
+        discogs_release_id: item.discogs_release_id || null,
+        musicbrainz_release_group_id: item.musicbrainz_release_group_id || null,
+      }),
+    });
+
+    // Update local discography state so badge immediately reflects Wanted/Library status
+    item.library_release_id = res.release_id;
+    item.library_status = res.status;
+    artist.in_library = true;
+    artist.library_series_id = res.series_id;
+    if (res.created_release) {
+      artist.library_total_albums = (artist.library_total_albums || 0) + 1;
+    }
+
+    if (openSearchAfter) {
+      await openDiscogAlbumSearch(res.release_id, `${res.artist} — ${res.title}`);
+    } else {
+      toast(
+        res.created_release
+          ? `Added "${res.title}" to Artist Albums (${res.artist}) as Wanted!`
+          : `"${res.title}" is already in Artist Albums (${res.status}).`,
+        "success"
+      );
+      _renderArtistDiscographyModal();
+      refreshSystemStatus();
+    }
+  } catch (err) {
+    toast(`Could not add album: ${err.message}`, "error");
+  }
+}
+
+async function openDiscogAlbumSearch(releaseId, displayTitle) {
+  _discogState.searchCtx = { mode: "album", releaseId, title: displayTitle };
+  _discogState.searchCandidates = [];
+
+  document.getElementById("modal-title").textContent = `🔍 Search Full Album — ${displayTitle}`;
+  document.getElementById("modal-subtitle").textContent = "Querying Torznab, Newznab, Prowlarr & Soulseek (slskd) for full album...";
+  document.getElementById("modal-body").innerHTML = `
+    <div class="discog-search-bar">
+      <button class="btn btn-sm" onclick="_renderArtistDiscographyModal()">&larr; Back to Discography</button>
+    </div>
+    <div class="loading-state">Searching indexers for full album <strong>${esc(displayTitle)}</strong>...</div>
+  `;
+  document.getElementById("modal-footer").innerHTML = `
+    <button class="btn" onclick="_renderArtistDiscographyModal()">&larr; Back to Discography</button>
+    <button class="btn" onclick="closeModal()">Close</button>
+  `;
+
+  try {
+    const candidates = await api(`/api/releases/${releaseId}/search`);
+    _discogState.searchCandidates = candidates;
+    document.getElementById("modal-subtitle").textContent = `Found ${candidates.length} full album candidate(s) — downloads auto-import into Artist Albums`;
+
+    const resultsHtml = candidates.length
+      ? `<div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Score</th>
+                <th>Release Name</th>
+                <th>Indexer</th>
+                <th>Quality</th>
+                <th>Size</th>
+                <th>Peers</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${candidates
+                .map(
+                  (c, i) => `
+                  <tr>
+                    <td>
+                      <span class="badge ${c.rejected ? "badge-rejected" : "badge-imported"}" title="${esc([...(c.score_breakdown || []), ...(c.rejection_reasons || [])].join("\n"))}">
+                        ${c.score}${c.rejected ? " ✕" : ""}
+                      </span>
+                    </td>
+                    <td>
+                      <div style="font-weight:600;word-break:break-word;">${esc(c.title)}</div>
+                      ${
+                        c.rejection_reasons && c.rejection_reasons.length
+                          ? `<div style="color:var(--danger);font-size:0.75rem;">${esc(c.rejection_reasons.join(" • "))}</div>`
+                          : `<div class="muted" style="font-size:0.74rem;">${esc((c.score_breakdown || []).slice(0, 3).join(" • "))}</div>`
+                      }
+                    </td>
+                    <td>
+                      <div>${esc(c.indexer_name)}</div>
+                      <div class="muted">${esc(c.protocol)}</div>
+                    </td>
+                    <td><span class="chip">${esc(c.quality)}</span></td>
+                    <td>${formatBytes(c.size_bytes)}</td>
+                    <td>${c.seeders !== null && c.seeders !== undefined ? c.seeders : "—"}</td>
+                    <td>
+                      <button class="btn btn-sm ${c.rejected ? "" : "btn-primary"}" id="discog-album-grab-${i}" onclick="grabDiscogAlbumCandidate(${releaseId}, ${i})">Grab Album</button>
+                    </td>
+                  </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>`
+      : `<div class="empty-state">No album results returned. Check <strong>Settings → Indexers</strong>.</div>`;
+
+    document.getElementById("modal-body").innerHTML = `
+      <div class="discog-search-bar">
+        <button class="btn btn-sm" onclick="_renderArtistDiscographyModal()">&larr; Back to Discography</button>
+      </div>
+      ${resultsHtml}
+    `;
+  } catch (err) {
+    document.getElementById("modal-body").innerHTML = `
+      <div class="discog-search-bar">
+        <button class="btn btn-sm" onclick="_renderArtistDiscographyModal()">&larr; Back to Discography</button>
+      </div>
+      <div class="empty-state">Album search error: ${esc(err.message)}</div>`;
+  }
+}
+
+async function grabDiscogAlbumCandidate(releaseId, idx) {
+  const candidate = _discogState.searchCandidates[idx];
+  if (!candidate) return;
+  const btn = document.getElementById(`discog-album-grab-${idx}`);
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Sending...";
+  }
+  try {
+    const res = await api("/api/releases/grab", {
+      method: "POST",
+      body: JSON.stringify({ release_id: releaseId, candidate }),
+    });
+    if (btn) {
+      btn.textContent = "✓ Queued";
+      btn.classList.remove("btn-primary");
+      btn.classList.add("btn-success");
+    }
+    // Update cached item status to downloading
+    for (const item of _discogState.data?.items || []) {
+      if (item.library_release_id === releaseId) item.library_status = "downloading";
+    }
+    toast(`Sent album "${res.title}" to download client!`, "success");
+    refreshSystemStatus();
+  } catch (err) {
+    toast(err.message, "error");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Grab Album";
+    }
   }
 }
 

@@ -216,6 +216,155 @@ class DiscogsClient:
         albums.sort(key=lambda r: (r["year"] or 9999, r["title"]))
         return albums
 
+    async def get_artist_profile(self, artist_id: int) -> dict[str, Any]:
+        """Fetch Discogs artist details (bio snippet, high-res photo, aliases)."""
+        data = await self._get(f"artists/{artist_id}")
+        images = data.get("images") or []
+        cover = ""
+        for img in images:
+            if img.get("type") == "primary" and img.get("uri"):
+                cover = img["uri"]
+                break
+        if not cover and images:
+            cover = images[0].get("uri") or images[0].get("uri150") or ""
+        if cover.endswith("spacer.gif"):
+            cover = ""
+        aliases = [
+            {"id": a.get("id"), "name": _clean_discogs_artist(a.get("name", ""))}
+            for a in (data.get("aliases") or [])
+            if a.get("name")
+        ]
+        profile_raw = (data.get("profile") or "").strip()
+        # Strip Discogs BBCode markup like [a=...] [l=...] [b]...[/b]
+        profile_clean = re.sub(r"\[/?[a-z]+(?:=[^\]]*)?\]", "", profile_raw, flags=re.IGNORECASE)
+        profile_clean = re.sub(r"\s+", " ", profile_clean).strip()
+        return {
+            "id": data.get("id") or artist_id,
+            "name": _clean_discogs_artist(data.get("name") or ""),
+            "cover_url": cover,
+            "profile": profile_clean[:420],
+            "aliases": aliases[:12],
+            "discogs_url": data.get("uri") or "",
+        }
+
+    async def get_artist_full_discography(
+        self,
+        artist_id: int,
+        artist_name: str = "",
+        max_pages: int = 3,
+    ) -> list[dict[str, Any]]:
+        """
+        Retrieve an artist's full Discogs discography: Studio Albums, Singles & EPs,
+        Remixes (role='Remix'), and Compilations/Mixes.
+        """
+        by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+        for page in range(1, max_pages + 1):
+            data = await self._get(
+                f"artists/{artist_id}/releases",
+                {"sort": "year", "sort_order": "desc", "per_page": 100, "page": page},
+            )
+            releases = data.get("releases") or []
+            if not releases:
+                break
+
+            for item in releases:
+                role_raw = (item.get("role") or "").strip()
+                role_low = role_raw.lower()
+                if role_low not in ("main", "remix"):
+                    continue
+
+                item_type = (item.get("type") or "").lower()
+                fmt = (item.get("format") or "").strip()
+                fmt_low = fmt.lower()
+                title = (item.get("title") or "").strip()
+                if not title:
+                    continue
+
+                rel_artist = _clean_discogs_artist(item.get("artist") or artist_name)
+                year = extract_year(str(item.get("year") or ""))
+                thumb = item.get("thumb") or ""
+                if thumb.endswith("spacer.gif"):
+                    thumb = ""
+
+                if role_low == "remix":
+                    category = "remix"
+                    rel_type = "Remix"
+                elif any(k in fmt_low for k in ("compilation", "mixed", "mixtape", "dj mix")):
+                    category = "compilation"
+                    rel_type = "DJ-mix" if "mixed" in fmt_low else "Compilation"
+                elif any(k in fmt_low for k in ("single", "ep", "12\"", "7\"", "10\"", "maxi", "promo")):
+                    category = "single_ep"
+                    rel_type = "EP" if re.search(r"\bep\b", fmt_low) or re.search(r"\bep\b", title.lower()) else "Single"
+                elif "album" in fmt_low or ("lp" in fmt_low.split(",") or re.search(r"\blp\b", fmt_low)):
+                    category = "album"
+                    rel_type = "Album"
+                elif item_type == "master" and not fmt_low:
+                    # Masters without format info in list view: infer EP/Single vs Album cautiously
+                    if re.search(r"\bep\b", title.lower()):
+                        category = "single_ep"
+                        rel_type = "EP"
+                    elif re.search(r"\b(?:remix|remixes|mix|edit|dub|single)\b", title.lower()):
+                        category = "single_ep"
+                        rel_type = "Single"
+                    else:
+                        category = "single_ep"
+                        rel_type = "Single / Release"
+                else:
+                    category = "single_ep"
+                    rel_type = "EP" if re.search(r"\bep\b", title.lower()) else "Single"
+
+                norm_title = normalize_text(title)
+                norm_art = normalize_text(rel_artist) if category == "remix" else ""
+                dedup_key = (category, norm_title, norm_art)
+
+                master_id = item.get("id") if item_type == "master" else (item.get("master_id") or None)
+                if master_id == 0:
+                    master_id = None
+                release_id = item.get("main_release") if item_type == "master" else item.get("id")
+
+                existing = by_key.get(dedup_key)
+                if existing is not None:
+                    # Prefer master record, earliest year, non-empty cover/label
+                    if item_type == "master" and not existing.get("discogs_master_id"):
+                        existing["discogs_master_id"] = master_id
+                    if not existing.get("discogs_release_id") and release_id:
+                        existing["discogs_release_id"] = release_id
+                    if not existing.get("cover_url") and thumb:
+                        existing["cover_url"] = thumb
+                    if not existing.get("label") and item.get("label"):
+                        existing["label"] = item.get("label") or ""
+                    if year and (not existing.get("year") or year < existing["year"]):
+                        existing["year"] = year
+                    if fmt and not existing.get("format"):
+                        existing["format"] = fmt
+                    continue
+
+                by_key[dedup_key] = {
+                    "category": category,
+                    "release_type": rel_type,
+                    "title": title,
+                    "artist": rel_artist or artist_name,
+                    "role": role_raw or "Main",
+                    "year": year,
+                    "release_date": str(year) if year else "",
+                    "label": item.get("label") or "",
+                    "format": fmt,
+                    "cover_url": thumb,
+                    "discogs_master_id": master_id,
+                    "discogs_release_id": release_id,
+                    "musicbrainz_release_group_id": None,
+                    "sources": ["discogs"],
+                }
+
+            pagination = data.get("pagination") or {}
+            if page >= int(pagination.get("pages") or 1):
+                break
+
+        items = list(by_key.values())
+        items.sort(key=lambda r: (r["year"] or 0, r["title"].lower()), reverse=True)
+        return items
+
     async def get_series_releases(
         self,
         query: str,

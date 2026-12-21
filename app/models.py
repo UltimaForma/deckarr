@@ -179,12 +179,14 @@ class DownloadClient(Base):
 
 
 class DownloadItem(Base):
-    """Tracked download queued in an external client."""
+    """Tracked download queued in an external client (for either a Release or a Loose Track)."""
 
     __tablename__ = "download_items"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    release_id: Mapped[int] = mapped_column(ForeignKey("releases.id", ondelete="CASCADE"), index=True)
+    release_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("releases.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     download_client_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("download_clients.id", ondelete="SET NULL"), nullable=True
     )
@@ -204,7 +206,7 @@ class DownloadItem(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
-    release: Mapped["Release"] = relationship(back_populates="downloads")
+    release: Mapped[Optional["Release"]] = relationship(back_populates="downloads")
 
 
 class HistoryEvent(Base):

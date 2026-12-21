@@ -1757,6 +1757,103 @@ def relink_orphaned_analysis_cache(db: Session) -> dict[str, Any]:
     }
 
 
+def import_loose_track_download(
+    db: Session,
+    source_path: str | Path,
+    expected_artist: str = "",
+    expected_title: str = "",
+    import_mode: str | None = None,
+) -> dict[str, Any]:
+    """
+    Import a completed single-track / EP / remix download directly into the configured Loose Tracks folder,
+    update LooseTrackCache, log a HistoryEvent, and refresh Plex.
+    """
+    src = Path(source_path)
+    if not src.exists():
+        raise FileNotFoundError(f"Download source not found: {src}")
+
+    loose_dir = get_loose_tracks_dir(db)
+    loose_dir.mkdir(parents=True, exist_ok=True)
+    mode = (import_mode or get_setting(db, "import_mode", "move")).lower()
+
+    if src.is_file():
+        audio_files = [src] if src.suffix.lower() in AUDIO_EXTENSIONS else []
+    else:
+        audio_files = _collect_audio_files(src)
+
+    # Filter out tiny corrupt stubs (< 32 KB)
+    audio_files = [f for f in audio_files if f.exists() and f.stat().st_size >= 32 * 1024]
+    if not audio_files:
+        raise ValueError(f"No valid audio files found in {src}")
+
+    imported_paths: list[str] = []
+    for f in audio_files:
+        meta = read_track_metadata(f)
+        art = meta["artist"] if meta["artist"] and meta["artist"].lower() != "unknown artist" else expected_artist
+        ttl = meta["title"] or expected_title or f.stem
+        target_name = build_loose_track_filename(art, ttl, f.suffix) if art else sanitize_filename(f.stem) + f.suffix.lower()
+        target = loose_dir / target_name
+
+        # Avoid overwriting an existing different track
+        if target.exists() and target.resolve() != f.resolve():
+            try:
+                if target.stat().st_size == f.stat().st_size:
+                    # Identical file already present — skip duplicate copy, clean source if move
+                    if mode == "move":
+                        try:
+                            f.unlink()
+                        except OSError:
+                            pass
+                    imported_paths.append(str(target))
+                    continue
+            except OSError:
+                pass
+            stem = target.stem
+            suf = target.suffix
+            counter = 2
+            while target.exists():
+                target = loose_dir / f"{stem} ({counter}){suf}"
+                counter += 1
+
+        if target.resolve() != f.resolve():
+            if mode == "move":
+                shutil.move(str(f), str(target))
+            else:
+                shutil.copy2(str(f), str(target))
+        imported_paths.append(str(target))
+
+    # Clean up empty download folder after move
+    if mode == "move" and src.is_dir():
+        try:
+            if not _collect_audio_files(src):
+                shutil.rmtree(src, ignore_errors=True)
+        except Exception:
+            pass
+
+    # Refresh incremental SQLite cache so the new track shows up immediately in Loose Tracks & Discography Browser
+    try:
+        _load_or_update_loose_tracks_cached(db, loose_dir, force_rescan=False)
+    except Exception as exc:
+        logger.debug("LooseTrackCache refresh after download import failed: %s", exc)
+
+    label = f"{expected_artist} — {expected_title}" if (expected_artist and expected_title) else (expected_title or src.name)
+    db.add(
+        HistoryEvent(
+            event_type="imported",
+            title=f"Imported Loose Track: {label}",
+            details=f"{len(imported_paths)} audio file(s) → {loose_dir}",
+        )
+    )
+    db.commit()
+    trigger_plex_refresh_sync_best_effort(db)
+    return {
+        "ok": True,
+        "imported_files": len(imported_paths),
+        "destination": str(loose_dir),
+        "files": imported_paths,
+    }
+
+
 def _fmt_sec(sec: float) -> str:
     total = int(round(sec))
     return f"{total // 60}:{total % 60:02d}"

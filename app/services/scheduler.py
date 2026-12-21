@@ -11,6 +11,7 @@ from app.models import DownloadClient, DownloadItem, HistoryEvent, Release, Seri
 from app.services.clients.factory import build_download_client
 from app.services.importer import AUDIO_EXTENSIONS, _collect_audio_files, import_release_folder
 from app.services.indexers.search_manager import auto_search_and_grab
+from app.services.loose_tracks import import_loose_track_download
 from app.services.metadata.aggregator import MetadataAggregator
 from app.utils import get_setting, normalize_text
 
@@ -120,6 +121,50 @@ async def poll_download_clients_job() -> None:
                             logger.warning("Auto-import failed for '%s' (%s): %s", item.title, resolved_src, exc)
                             item.status = "completed"
                             item.error_message = f"Auto-import pending: {exc}"
+                    elif item.release is None:
+                        meta = {}
+                        try:
+                            meta = json.loads(item.metadata_json or "{}")
+                        except Exception:
+                            meta = {}
+                        if meta.get("target") == "loose_tracks":
+                            if resolved_src is not None:
+                                try:
+                                    item.status = "importing"
+                                    item.download_path = str(resolved_src)
+                                    db.flush()
+                                    imp_res = import_loose_track_download(
+                                        db=db,
+                                        source_path=resolved_src,
+                                        expected_artist=meta.get("loose_artist", ""),
+                                        expected_title=meta.get("loose_title", ""),
+                                    )
+                                    item.status = "imported"
+                                    item.error_message = ""
+                                    logger.info(
+                                        "Auto-imported Loose Track '%s' (%d file(s)) → %s",
+                                        item.title,
+                                        imp_res.get("imported_files", 0),
+                                        imp_res.get("destination", ""),
+                                    )
+                                    remove_enabled = get_setting(db, "remove_completed_downloads", "true").lower() == "true"
+                                    if remove_enabled and matched.external_id and imp_res.get("imported_files", 0) > 0:
+                                        try:
+                                            await impl.remove_download(matched.external_id, delete_files=True)
+                                        except Exception as rem_exc:
+                                            logger.warning("Loose track imported OK, could not remove from %s: %s", client_row.name, rem_exc)
+                                except Exception as exc:
+                                    logger.warning("Loose track auto-import failed for '%s' (%s): %s", item.title, resolved_src, exc)
+                                    item.status = "completed"
+                                    item.error_message = f"Auto-import pending: {exc}"
+                            else:
+                                msg = (
+                                    f"Completed in {client_row.name}, but file/folder not reachable at "
+                                    f"'{item.download_path or matched.title}' — check Downloads Folder or Path Mapping"
+                                )
+                                if item.error_message != msg:
+                                    logger.warning("Loose track auto-import waiting for '%s': %s", item.title, msg)
+                                    item.error_message = msg
                     elif item.release:
                         msg = (
                             f"Completed in {client_row.name}, but folder not reachable at "

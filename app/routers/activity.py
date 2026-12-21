@@ -35,13 +35,26 @@ def list_queue(db: Session = Depends(get_db)):
     for item in items:
         rel = item.release
         ser = rel.series if rel else None
+        rel_title = rel.title if rel else ""
+        ser_title = ser.title if ser else ""
+        if rel is None:
+            meta: dict[str, Any] = {}
+            try:
+                import json as _json
+                meta = _json.loads(item.metadata_json or "{}")
+            except Exception:
+                meta = {}
+            ser_title = "Loose Tracks"
+            art = (meta.get("loose_artist") or "").strip()
+            ttl = (meta.get("loose_title") or "").strip()
+            rel_title = f"{art} — {ttl}" if (art and ttl) else (ttl or art or "Single / EP")
         out.append(
             DownloadItemOut(
                 id=item.id,
                 release_id=item.release_id,
-                release_title=rel.title if rel else "",
+                release_title=rel_title,
                 series_id=ser.id if ser else 0,
-                series_title=ser.title if ser else "",
+                series_title=ser_title,
                 download_client_id=item.download_client_id,
                 client_name=clients.get(item.download_client_id, "") if item.download_client_id else "",
                 external_id=item.external_id,

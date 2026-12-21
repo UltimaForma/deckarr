@@ -151,6 +151,92 @@ class MusicBrainzClient:
             "releases": releases_out,
         }
 
+    async def get_artist_full_discography(
+        self,
+        artist_mbid: str,
+        artist_name: str = "",
+        max_pages: int = 2,
+    ) -> list[dict[str, Any]]:
+        """
+        Retrieve an artist's full MusicBrainz discography across Albums, Singles, EPs,
+        Remixes, and Compilations / DJ-mixes.
+        """
+        items: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+
+        for page in range(max_pages):
+            data = await self._get(
+                "release-group",
+                {"artist": artist_mbid, "limit": 100, "offset": page * 100},
+            )
+            rgs = data.get("release-groups") or []
+            if not rgs:
+                break
+
+            for rg in rgs:
+                rg_id = rg.get("id")
+                if not rg_id or rg_id in seen_ids:
+                    continue
+                seen_ids.add(rg_id)
+
+                title = (rg.get("title") or "").strip()
+                if not title:
+                    continue
+
+                primary = (rg.get("primary-type") or "").strip()
+                primary_low = primary.lower()
+                secondary = {t.lower() for t in (rg.get("secondary-types") or [])}
+
+                if secondary & {"interview", "spokenword", "audiobook"}:
+                    continue
+
+                if secondary & {"compilation", "dj-mix", "mixtape/street"}:
+                    category = "compilation"
+                    rel_type = "DJ-mix" if "dj-mix" in secondary else "Compilation"
+                elif "remix" in secondary:
+                    category = "remix"
+                    rel_type = "Remix"
+                elif primary_low == "album" and "live" not in secondary:
+                    category = "album"
+                    rel_type = "Album"
+                elif primary_low in {"single", "ep"}:
+                    category = "single_ep"
+                    rel_type = "EP" if primary_low == "ep" else "Single"
+                elif primary_low == "album":
+                    category = "compilation"
+                    rel_type = "Live Album"
+                else:
+                    category = "single_ep"
+                    rel_type = primary or "Single"
+
+                first_date = rg.get("first-release-date") or ""
+                year = extract_year(first_date) or extract_year(title)
+                credit = _extract_artist_credit(rg.get("artist-credit")) or artist_name
+
+                items.append({
+                    "category": category,
+                    "release_type": rel_type,
+                    "title": title,
+                    "artist": credit or artist_name,
+                    "role": "Main",
+                    "year": year,
+                    "release_date": first_date,
+                    "label": "",
+                    "format": "",
+                    "cover_url": f"{CAA_BASE_URL}/release-group/{rg_id}/front-250",
+                    "discogs_master_id": None,
+                    "discogs_release_id": None,
+                    "musicbrainz_release_group_id": rg_id,
+                    "sources": ["musicbrainz"],
+                })
+
+            total_count = int(data.get("release-group-count") or 0)
+            if (page + 1) * 100 >= total_count or len(rgs) < 100:
+                break
+
+        items.sort(key=lambda r: (r["year"] or 0, r["title"].lower()), reverse=True)
+        return items
+
     async def get_series_with_releases(
         self,
         series_mbid: str,

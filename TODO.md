@@ -9,12 +9,17 @@
 - [ ] **Live Mix Recording (`🔴 Rec Mix` + `.cue` Tracklist):** Record an Auto-DJ session as a continuous mix with automatic `.cue` timestamps for playback in the car or Plexamp.
 
 ### 🎵 Library, Export & Controls
-- [ ] **Artist Discography Browser from Loose Tracks:** Click any artist in Loose Tracks to view their full Discogs / MusicBrainz discography (singles, EPs, remixes & albums) and directly search/download individual loose tracks or full albums.
 - [ ] **"Start DJ Radio from this Track" & Smart Crates:** Launch a harmonic DJ set with 1 click from any track + saved smart filter crates (BPM/Key/Year/FLAC/AI).
 - [ ] **Rekordbox XML & M3U8 Export:** Export all analyzed BPMs, Camelot Keys, AI downbeats, and IN/OUT cuepoints to `rekordbox.xml` / `.m3u8`.
 
 ### 💻 Windows Desktop Player (Hybrid "Plex + Plexamp" Model)
 - [ ] **Phase 3 — Expandable Dual-Deck DJ Mode & Hardware:** Switch with 1 click from listening player to full Dual-Deck DJ view (stacked waveforms, EQ/faders), 4-channel **Master + Headphone Cue** routing, and **USB-MIDI** controller support (including a ready-to-use mapping for Pioneer/AlphaTheta **DDJ-FLX4**).
+
+## Completed in v2.11.0
+- [x] **Artist Discography Browser from Loose Tracks (`discography.py`, `discogs.py`, `musicbrainz.py`, `slskd_search.py`, `search_manager.py`, `scheduler.py`, `loose_tracks.py`, `app.js`, `styles.css`):**
+  - Click any artist in Loose Tracks (or open **🎤 Artist Discography** from the topbar) to explore their full combined **Discogs + MusicBrainz** discography across **Singles & EPs**, **Studio Albums**, **Remixes**, and **Compilations**, complete with Discogs aliases, collaborator quick-switch chips, artist disambiguation switcher, and live local ownership badges (`✓ In Loose` with instant `▶` playback, `✓ Album Owned`).
+  - Expand any Single, EP, Remix, or Album inline (`▾ Tracks`) to view its official tracklist/mix versions and check which individual mixes are already in your Loose Tracks folder.
+  - **Direct Loose Track & Full Album Search/Download:** Search Soulseek (`slskd` single-track & EP search), Prowlarr, Torznab, and Newznab right inside the modal (with customizable query & `← Back to Discography` navigation); single tracks/EPs/remixes auto-import straight into `Loose Tracks`, while full albums auto-add and import into `Artist Albums`.
 
 ## Completed in v2.10.4
 - [x] **Optional NVIDIA CUDA GPU acceleration for Deep AI (`Dockerfile`, `.github/workflows/docker-publish.yml`, `ai_structure.py`, `app.js`):**

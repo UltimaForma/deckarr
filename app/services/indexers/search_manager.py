@@ -9,9 +9,9 @@ from sqlalchemy.orm import Session
 
 from app.models import DownloadClient, DownloadItem, HistoryEvent, Indexer, QualityProfile, Release, Series
 from app.services.clients.factory import build_download_client
-from app.services.indexers.slskd_search import search_slskd
+from app.services.indexers.slskd_search import search_slskd, search_slskd_tracks
 from app.services.indexers.torznab import search_torznab_newznab
-from app.services.parser import build_search_queries, score_candidate
+from app.services.parser import build_search_queries, score_candidate, score_loose_track_candidate
 from app.utils import normalize_text
 
 logger = logging.getLogger(__name__)
@@ -244,3 +244,152 @@ async def _safe_search(coro, indexer_name: str) -> list[dict[str, Any]]:
     except Exception as exc:
         logger.warning("Indexer '%s' search failed: %s", indexer_name, exc)
         return []
+
+
+async def search_loose_track_candidates(
+    db: Session,
+    artist: str,
+    track_title: str,
+    custom_query: str = "",
+) -> list[dict[str, Any]]:
+    """
+    Search all enabled indexers (Soulseek/slskd single-track + Torznab + Newznab + Prowlarr)
+    for an individual Loose Track, Single, EP, or Remix.
+    """
+    indexers = (
+        db.query(Indexer)
+        .filter(Indexer.enabled.is_(True))
+        .order_by(Indexer.priority.asc())
+        .all()
+    )
+    if not indexers:
+        return []
+
+    clean_artist = (artist or "").strip()
+    clean_title = (track_title or "").strip()
+    query = (custom_query or f"{clean_artist} {clean_title}").strip()
+    if not query:
+        return []
+
+    tasks = []
+    for idx in indexers:
+        if idx.protocol in ("torznab", "newznab"):
+            tasks.append(
+                _safe_search(
+                    search_torznab_newznab(
+                        base_url=idx.base_url,
+                        api_key=idx.api_key,
+                        query=query,
+                        categories=idx.categories,
+                        protocol=idx.protocol,
+                        indexer_name=idx.name,
+                        indexer_id=idx.id,
+                    ),
+                    idx.name,
+                )
+            )
+        elif idx.protocol == "slskd":
+            tasks.append(
+                _safe_search(
+                    search_slskd_tracks(
+                        base_url=idx.base_url,
+                        api_key=idx.api_key,
+                        query=query,
+                        indexer_name=idx.name,
+                        indexer_id=idx.id,
+                    ),
+                    idx.name,
+                )
+            )
+
+    raw_batches = await asyncio.gather(*tasks)
+    dedup: dict[str, dict[str, Any]] = {}
+    for batch in raw_batches:
+        for item in batch:
+            key = f"{item['indexer_name']}::{item['title']}::{item['size_bytes']}"
+            if key not in dedup:
+                dedup[key] = item
+
+    scored_results: list[dict[str, Any]] = []
+    for item in dedup.values():
+        scored = score_loose_track_candidate(
+            candidate_title=item["title"],
+            artist=clean_artist,
+            track_title=clean_title,
+            size_bytes=item.get("size_bytes", 0),
+            seeders=item.get("seeders"),
+            protocol=item.get("protocol", "torrent"),
+            extra=item.get("extra"),
+        )
+        scored_results.append({
+            **item,
+            "quality": scored.quality,
+            "score": scored.score,
+            "rejected": scored.rejected,
+            "rejection_reasons": scored.rejection_reasons,
+            "score_breakdown": scored.score_breakdown,
+        })
+
+    scored_results.sort(key=lambda c: (not c["rejected"], c["score"], c.get("size_bytes", 0)), reverse=True)
+    return scored_results
+
+
+async def grab_loose_track_candidate(
+    db: Session,
+    artist: str,
+    track_title: str,
+    candidate: dict[str, Any],
+) -> DownloadItem:
+    """
+    Dispatch a chosen single-track / EP / remix candidate to the matching DownloadClient
+    and register it for automatic import straight into the Loose Tracks folder.
+    """
+    protocol = candidate.get("protocol", "torrent")
+    client_row = (
+        db.query(DownloadClient)
+        .filter(DownloadClient.enabled.is_(True), DownloadClient.protocol == protocol)
+        .order_by(DownloadClient.priority.asc())
+        .first()
+    )
+    if client_row is None:
+        raise RuntimeError(
+            f"No enabled download client configured for protocol '{protocol}'. "
+            "Add one in Settings → Download Clients."
+        )
+
+    client_impl = build_download_client(client_row)
+    external_id = await client_impl.add_download(
+        download_url=candidate["download_url"],
+        title=candidate["title"],
+        extra=candidate.get("extra"),
+    )
+
+    meta = dict(candidate.get("extra") or {})
+    meta["target"] = "loose_tracks"
+    meta["loose_artist"] = (artist or "").strip()
+    meta["loose_title"] = (track_title or "").strip()
+
+    dl_item = DownloadItem(
+        release_id=None,
+        download_client_id=client_row.id,
+        external_id=external_id,
+        title=candidate["title"],
+        protocol=protocol,
+        indexer_name=candidate.get("indexer_name", ""),
+        quality=candidate.get("quality", ""),
+        size_bytes=int(candidate.get("size_bytes", 0) or 0),
+        progress=0.0,
+        status="queued",
+        metadata_json=json.dumps(meta),
+    )
+    db.add(dl_item)
+    db.add(
+        HistoryEvent(
+            event_type="grabbed",
+            title=f"Grabbed Loose Track: {artist} — {track_title}" if artist else f"Grabbed Loose Track: {track_title}",
+            details=f"[{candidate.get('quality', '?')}] via {candidate.get('indexer_name', '')} → {client_row.name} (target: Loose Tracks)",
+        )
+    )
+    db.commit()
+    db.refresh(dl_item)
+    return dl_item

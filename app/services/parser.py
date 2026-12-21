@@ -373,3 +373,98 @@ def score_candidate(
         rejection_reasons=reasons,
         score_breakdown=breakdown,
     )
+
+
+_LOOSE_STOPWORDS = {"the", "of", "and", "in", "a", "an", "to", "for", "feat", "ft", "featuring", "original", "mix"}
+
+
+def score_loose_track_candidate(
+    candidate_title: str,
+    artist: str,
+    track_title: str,
+    size_bytes: int = 0,
+    seeders: Optional[int] = None,
+    protocol: str = "torrent",
+    extra: Optional[dict] = None,
+) -> ScoredCandidate:
+    """Score a search result for an individual Loose Track, Single, EP, or Remix."""
+    cand_norm = normalize_text(candidate_title)
+    art_norm = normalize_text(artist)
+    ttl_norm = normalize_text(track_title)
+    quality = detect_quality(candidate_title)
+
+    score = 0
+    breakdown: list[str] = []
+    reasons: list[str] = []
+
+    art_tokens = [t for t in art_norm.split() if len(t) > 1 and t not in _LOOSE_STOPWORDS]
+    if not art_tokens and art_norm:
+        art_tokens = art_norm.split()
+    if art_tokens:
+        art_hits = [t for t in art_tokens if re.search(rf"\b{re.escape(t)}\b", cand_norm) or t in cand_norm]
+        art_ratio = len(art_hits) / len(art_tokens)
+        if art_ratio >= 0.8:
+            score += 32
+            breakdown.append(f"+32 Artist match ({artist})")
+        elif art_ratio >= 0.5:
+            score += 16
+            breakdown.append("+16 Partial artist match")
+        else:
+            reasons.append(f"Artist mismatch ('{artist}')")
+
+    ttl_tokens = [t for t in ttl_norm.split() if len(t) > 1 and t not in _LOOSE_STOPWORDS]
+    if not ttl_tokens and ttl_norm:
+        ttl_tokens = ttl_norm.split()
+    if ttl_tokens:
+        ttl_hits = [t for t in ttl_tokens if re.search(rf"\b{re.escape(t)}\b", cand_norm) or t in cand_norm]
+        ttl_ratio = len(ttl_hits) / len(ttl_tokens)
+        if ttl_ratio >= 0.9:
+            score += 38
+            breakdown.append(f"+38 Exact track/release match")
+        elif ttl_ratio >= 0.6:
+            score += 24
+            breakdown.append("+24 Strong track/release match")
+        elif ttl_ratio >= 0.35:
+            score += 10
+            breakdown.append("+10 Partial title match")
+        else:
+            reasons.append(f"Title mismatch ('{track_title}')")
+
+    q_bonus = int(QUALITY_RANK.get(quality, 20) / 5)
+    score += q_bonus
+    if quality != "Unknown":
+        breakdown.append(f"+{q_bonus} Quality ({quality})")
+
+    if re.search(r"\b(?:extended|club|original|dub|remix|12\s*inch|maxi|web|single|ep)\b", candidate_title, re.IGNORECASE):
+        score += 6
+        breakdown.append("+6 DJ / Single format indicator")
+
+    if extra and extra.get("single_file"):
+        score += 6
+        breakdown.append("+6 Direct single audio file")
+
+    if size_bytes and size_bytes < 1_500_000:
+        reasons.append("Too small (<1.5 MB) for a full track")
+    elif size_bytes and size_bytes > 1_200_000_000:
+        score -= 12
+        breakdown.append("-12 Very large archive (>1.2 GB)")
+
+    if protocol == "torrent" and seeders is not None:
+        if seeders == 0:
+            reasons.append("0 seeders")
+        elif seeders >= 3:
+            score += 5
+            breakdown.append(f"+5 Healthy seeders ({seeders})")
+    elif protocol == "soulseek" and extra:
+        if extra.get("has_free_slot"):
+            score += 8
+            breakdown.append("+8 Free Soulseek slot")
+
+    return ScoredCandidate(
+        title=candidate_title,
+        quality=quality,
+        score=max(0, score),
+        rejected=len(reasons) > 0,
+        rejection_reasons=reasons,
+        score_breakdown=breakdown,
+    )

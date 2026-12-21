@@ -1,4 +1,4 @@
-# Deckarr v2.10.4
+# Deckarr v2.11.0
 
 **Deckarr** is a self-hosted `*arr` music manager and Dual-Deck AI DJ player built specifically for **trance, techno & electronic music**: Mix Series (**Mixed + Unmixed**), Compilations, Artist Albums, **Loose Tracks** curation with Chromaprint duplicate detection, **AI TrackSense structure analysis**, **Multi-Style DJ Automix**, and a **DJ Transition Brain**.
 
@@ -20,7 +20,7 @@
 ## Key Features
 
 - **Mix Series (Mixed + Unmixed), Compilations & Artists:** Official MusicBrainz Series matching (`🎯 Match Series`), strict spin-off filtering, pre-add edition preview, Lidarr-style **`📁 Link`** folder mapping per release, per-disc DJ as `ALBUMARTIST`, and **`🧹 Sync & Clean Wanted`**.
-- **Loose Tracks & Duplicate Report (Non-Destructive):** Chromaprint acoustic fingerprinting, AcoustID recognition, Fake-FLAC transcode detection, BPM + Camelot Key analysis & tagging, and bulk filename/tag cleanup.
+- **Loose Tracks, Artist Discography Browser & Duplicate Report (Non-Destructive):** Click any artist in Loose Tracks (or use **🎤 Artist Discography**) to browse their full Discogs + MusicBrainz discography (Singles, EPs, Remixes & Studio Albums) with local ownership indicators, expandable tracklists, and 1-click search/download directly into **Loose Tracks** (incl. single-file Soulseek/slskd, Prowlarr & Usenet) or **Artist Albums**; plus Chromaprint acoustic fingerprinting, AcoustID recognition, Fake-FLAC transcode detection, BPM + Camelot Key analysis & tagging, and bulk filename/tag cleanup.
 - **Dual-Deck Audiophile & Trance DJ Player:**
   - Direct Bypass, 0 ms Gapless (enabled automatically for Mixed albums without IN/OUT cues), Crossfade, EBU R128 ReplayGain (`-14` / `-16 LUFS`, `-1.0 dBTP` headroom), 10-Band EQ with automatic headroom guard, Bauer Crossfeed, 4× oversampled True-Peak Soft-Clipper (zero clipping), **Media Session API** (hardware media keys + lockscreen artwork), and installable **PWA Desktop Window**.
   - **Full-Width TrackSense Wavebar** with color-coded song sections (`Intro`, `Groove`, `Buildup`, `Drop`, `Break`, `Outro`), direct `[ IN` / `OUT ]` cue controls, Serato/Rekordbox XML cue import, and **multi-core CPU or optional NVIDIA CUDA GPU AI analysis** in 3 modes (`⚡ Ultra-Fast Librosa`, `🧠 Deep AI harmonix-fold0`, `🧠 Deep AI Max harmonix-all`).

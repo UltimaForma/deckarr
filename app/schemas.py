@@ -271,9 +271,15 @@ class GrabRequest(BaseModel):
     candidate: SearchCandidateOut
 
 
+class LooseTrackGrabRequest(BaseModel):
+    artist: str
+    title: str
+    candidate: SearchCandidateOut
+
+
 class DownloadItemOut(BaseModel):
     id: int
-    release_id: int
+    release_id: Optional[int] = None
     release_title: str = ""
     series_id: int = 0
     series_title: str = ""
