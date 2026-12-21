@@ -93,6 +93,14 @@ impl Default for AudioSettings {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
+pub struct TrackSegment {
+    pub start: f64,
+    pub end: f64,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TrackMeta {
     pub file_path: String,
     pub label: String,
@@ -112,6 +120,7 @@ pub struct TrackMeta {
     pub mix_out_sec: Option<f64>,
     pub is_mixed_album: bool,
     pub downbeats: Vec<f64>,
+    pub segments: Vec<TrackSegment>,
     pub queue_index: i32,
     pub match_reason: Option<String>,
 }

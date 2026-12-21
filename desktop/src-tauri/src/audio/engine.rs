@@ -474,15 +474,15 @@ impl SharedState {
         let bpm_gap = bpm_b.map(|b| (bpm_a - b).abs()).unwrap_or(0.0);
         let rate_diff = (matched_rate - 1.0).abs();
 
+        // Favor true Club EQ Bass-Swap (Mids/Highs in first, crisp Bar-1 Bass-Drop!)
         let pool: &[&str] = if bpm_gap > 7.5 || rate_diff > 0.065 {
             &["echo_out", "wash"]
-        } else if bpm_gap <= 2.5 {
-            &["bass_swap", "filter_blend", "wash", "echo_out"]
+        } else if bpm_gap <= 3.5 {
+            &["bass_swap", "filter_blend", "bass_swap", "echo_out", "bass_swap", "wash"]
         } else {
-            &["filter_blend", "bass_swap", "wash", "echo_out"]
+            &["bass_swap", "filter_blend", "echo_out", "wash"]
         };
 
-        // Deterministic rotating variety so back-to-back tracks never repeat the same style
         let next = pool
             .iter()
             .copied()
@@ -490,6 +490,49 @@ impl SharedState {
             .unwrap_or(pool[0]);
         self.last_automix_style = next.to_string();
         next.to_string()
+    }
+
+    /// Compute exact wall-clock seconds into the transition for the Bar-1 Bass-Drop
+    /// (right after the last beat of Track A's phrase / drop / groove!).
+    fn compute_swap_sec(
+        meta_a: &TrackMeta,
+        grid_a: &CleanBeatgrid,
+        pos_a: f64,
+        rate_a: f64,
+        t_dur: f64,
+        beat_sec: f64,
+        bars: f64,
+    ) -> f64 {
+        let min_swap = (t_dur * 0.30).max(2.0);
+        let max_swap = (t_dur * 0.72).min(t_dur - 1.5).max(min_swap);
+        let half_bars = (bars * 0.5).round().max(1.0);
+        let mut target_swap = (half_bars * beat_sec * 4.0).clamp(min_swap, max_swap);
+
+        // 1) Prefer an exact TrackSense AI section boundary (end of drop/groove -> outro) inside window
+        for seg in &meta_a.segments {
+            let lbl = seg.label.to_lowercase();
+            if lbl == "outro" || lbl == "break" || lbl == "breakdown" {
+                let wall_delta = (seg.start - pos_a) / rate_a.max(0.5);
+                if wall_delta >= min_swap && wall_delta <= max_swap {
+                    target_swap = wall_delta;
+                    break;
+                }
+            }
+        }
+
+        // 2) Snap cleanly onto Track A's nearest Bar-1 downbeat so Bass-Drop hits exact Beat 1!
+        if grid_a.has_downbeats {
+            let target_pos_a = pos_a + target_swap * rate_a;
+            let bar_sec_a = grid_a.bar_sec.unwrap_or(beat_sec * 4.0);
+            if let Some(snapped_a) = grid_a.snap_to_downbeat(target_pos_a, bar_sec_a * 0.65) {
+                let snapped_wall = (snapped_a - pos_a) / rate_a.max(0.5);
+                if snapped_wall >= min_swap * 0.85 && snapped_wall <= max_swap * 1.05 {
+                    target_swap = snapped_wall;
+                }
+            }
+        }
+
+        target_swap.clamp(1.5, (t_dur - 1.2).max(1.6))
     }
 
     /// Compute exact phase-locked start time in seconds for Deck B so its beats & bars
@@ -649,9 +692,9 @@ impl SharedState {
         let raw_t = planned_dur.clamp(6.0, 32.0).min((rem_a - 0.1).max(4.0));
         let bars = (raw_t / (beat_sec * 4.0)).round().max(2.0);
         let t_dur = (bars * beat_sec * 4.0).min(rem_a).max(4.0);
-        let half_bars = (bars * 0.5).round().max(1.0);
-        let swap_sec = (half_bars * beat_sec * 4.0).clamp(t_dur * 0.35, t_dur * 0.65);
-        let swap_dur = (beat_sec * 2.0).clamp(0.75, 1.8);
+        let swap_sec = Self::compute_swap_sec(&meta_a, &grid_a, pos_a, rate_a, t_dur, beat_sec, bars);
+        // Crisp 1/3-beat club DJ Bass-Swap (~150 ms) right on Bar 1!
+        let swap_dur = (beat_sec * 0.35).clamp(0.12, 0.22);
 
         let mut style = self.pick_automix_style(bpm_a, bpm_b, matched_rate);
         if !can_beatmatch && bpm_b.is_some() && (style == "bass_swap" || style == "drop_swap") {
@@ -770,9 +813,35 @@ impl SharedState {
             }
         }
 
-        // Equal-Power S-curves
+        // Equal-Power S-curves (used for plain Crossfade mode)
         let fade_in = (prog * FRAC_PI_2).sin();
         let fade_out = (prog * FRAC_PI_2).cos();
+
+        // Club-DJ Fader Curves:
+        // - Track A stays at FULL 1.0 right up to the Bar-1 Bass-Drop, then smoothly fades out its Mids/Highs!
+        // - Track B brings Mids & Highs up clearly BEFORE the swap (bass killed), then clicks to 1.0 on Bass-Drop!
+        let swap_start = (tr.swap_sec - 0.03).max(0.1);
+        let swap_p = ((tr.elapsed_sec - swap_start) / tr.swap_dur.max(0.05)).clamp(0.0, 1.0);
+
+        let dj_mids_in = |rise_frac: f64, pre_gain: f64| -> f64 {
+            let rise_sec = (tr.swap_sec * rise_frac).max(0.25);
+            if tr.elapsed_sec <= rise_sec {
+                ((tr.elapsed_sec / rise_sec).clamp(0.0, 1.0) * FRAC_PI_2).sin() * pre_gain
+            } else if tr.elapsed_sec < swap_start {
+                pre_gain
+            } else {
+                pre_gain + (1.0 - pre_gain) * swap_p
+            }
+        };
+
+        let dj_hold_fade_out = |fade_len_sec: f64| -> f64 {
+            if tr.elapsed_sec <= tr.swap_sec {
+                1.0
+            } else {
+                let p = ((tr.elapsed_sec - tr.swap_sec) / fade_len_sec.max(0.15)).clamp(0.0, 1.0);
+                (p * FRAC_PI_2).cos()
+            }
+        };
 
         tr.filter_update_counter = tr.filter_update_counter.wrapping_add(1);
         let update_filters = tr.filter_update_counter % 64 == 1;
@@ -787,118 +856,146 @@ impl SharedState {
                 self.decks[b_idx].strip.xfade_gain = fade_in;
             }
             "echo_out" => {
-                let p_in = (tr.elapsed_sec / (tr.duration_sec * 0.78)).clamp(0.0, 1.0);
-                let p_out = (tr.elapsed_sec / (tr.duration_sec * 0.82)).clamp(0.0, 1.0);
-                self.decks[b_idx].strip.xfade_gain = (p_in * FRAC_PI_2).sin();
-                self.decks[a_idx].strip.xfade_gain = (p_out * FRAC_PI_2).cos();
-                let echo_p = if tr.elapsed_sec <= tr.swap_sec {
-                    (tr.elapsed_sec / tr.swap_sec).clamp(0.0, 1.0) * 0.65
+                // Club Mids/Highs In -> Bar-1 Bass-Drop -> 3/4-Beat DJM Echo Tail Out
+                self.decks[b_idx].strip.xfade_gain = dj_mids_in(0.80, 0.94);
+                let out_tail = (tr.beat_sec * 4.5).min((tr.duration_sec - tr.swap_sec).max(0.5));
+                self.decks[a_idx].strip.xfade_gain = dj_hold_fade_out(out_tail);
+
+                let echo_in_start = (tr.swap_sec - tr.beat_sec * 2.5).max(0.05);
+                let echo_p = if tr.elapsed_sec < echo_in_start {
+                    0.0
+                } else if tr.elapsed_sec <= tr.swap_sec {
+                    ((tr.elapsed_sec - echo_in_start) / (tr.swap_sec - echo_in_start).max(0.1)).clamp(0.0, 1.0) * 0.62
                 } else {
-                    let rem = (tr.elapsed_sec - tr.swap_sec) / (tr.beat_sec * 4.0).max(0.5);
-                    (1.0 - rem).clamp(0.0, 1.0) * 0.65
+                    let rem = (tr.elapsed_sec - tr.swap_sec) / (tr.beat_sec * 2.0).max(0.3);
+                    (1.0 - rem).clamp(0.0, 1.0) * 0.62
                 };
                 self.decks[a_idx].strip.echo_send = echo_p;
-                self.dsp.echo.feedback = if prog < 0.78 { 0.48 } else { 0.48 * (1.0 - (prog - 0.78) / 0.22).max(0.0) };
+                self.dsp.echo.feedback = if prog < 0.80 { 0.46 } else { 0.46 * (1.0 - (prog - 0.80) / 0.20).max(0.0) };
 
                 if update_filters {
-                    let b_low = 190.0 * (20.0 / 190.0_f64).powf((tr.elapsed_sec / tr.swap_sec).clamp(0.0, 1.0));
+                    let b_low = 260.0 * (20.0 / 260.0_f64).powf(swap_p);
                     self.decks[b_idx].strip.low_cut.set_highpass(sr, b_low, 0.72);
-                    let a_hpf = 20.0 * (1400.0 / 20.0_f64).powf((prog / 0.88).clamp(0.0, 1.0));
-                    self.decks[a_idx].strip.hpf.set_highpass(sr, a_hpf, 0.85);
+                    self.decks[b_idx].strip.low_shelf.set_lowshelf(sr, 220.0, -22.0 * (1.0 - swap_p));
+                    let a_low = 20.0 * (260.0 / 20.0_f64).powf(swap_p);
+                    self.decks[a_idx].strip.low_cut.set_highpass(sr, a_low, 0.72);
+                    self.decks[a_idx].strip.low_shelf.set_lowshelf(sr, 220.0, -24.0 * swap_p);
+                    if tr.elapsed_sec >= swap_start {
+                        let hp_p = ((tr.elapsed_sec - swap_start) / (tr.duration_sec - swap_start).max(0.4)).clamp(0.0, 1.0);
+                        let a_hpf = 20.0 * (950.0 / 20.0_f64).powf(hp_p);
+                        self.decks[a_idx].strip.hpf.set_highpass(sr, a_hpf, 0.85);
+                    }
                 }
             }
             "filter_blend" => {
-                self.decks[b_idx].strip.xfade_gain = fade_in;
-                self.decks[a_idx].strip.xfade_gain = fade_out;
+                // Club Mids/Highs Filter Opening (2.4 kHz -> 22 kHz) -> Bar-1 Bass-Drop -> Post-Swap HPF Out
+                self.decks[b_idx].strip.xfade_gain = dj_mids_in(0.78, 0.95);
+                self.decks[a_idx].strip.xfade_gain = dj_hold_fade_out((tr.duration_sec - tr.swap_sec).max(0.5));
                 if update_filters {
-                    let b_lpf = 520.0 * (22000.0 / 520.0_f64).powf((prog / 0.78).clamp(0.0, 1.0));
+                    let lpf_p = (tr.elapsed_sec / tr.swap_sec.max(0.2)).clamp(0.0, 1.0);
+                    let b_lpf = 2400.0 * (22000.0 / 2400.0_f64).powf(lpf_p);
                     self.decks[b_idx].strip.lpf.set_lowpass(sr, b_lpf, 0.80);
-                    let b_low = 190.0 * (20.0 / 190.0_f64).powf((tr.elapsed_sec / tr.swap_sec).clamp(0.0, 1.0));
+
+                    let b_low = 260.0 * (20.0 / 260.0_f64).powf(swap_p);
                     self.decks[b_idx].strip.low_cut.set_highpass(sr, b_low, 0.72);
-                    let a_hpf = 20.0 * (1900.0 / 20.0_f64).powf(prog);
-                    self.decks[a_idx].strip.hpf.set_highpass(sr, a_hpf, 0.85);
-                    self.decks[a_idx].strip.mid_peak.set_peaking(sr, 1000.0, 0.7, -3.5 * prog);
+                    self.decks[b_idx].strip.low_shelf.set_lowshelf(sr, 220.0, -22.0 * (1.0 - swap_p));
+                    let a_low = 20.0 * (260.0 / 20.0_f64).powf(swap_p);
+                    self.decks[a_idx].strip.low_cut.set_highpass(sr, a_low, 0.72);
+                    self.decks[a_idx].strip.low_shelf.set_lowshelf(sr, 220.0, -24.0 * swap_p);
+
+                    self.decks[a_idx].strip.mid_peak.set_peaking(sr, 1000.0, 0.7, -1.5 * lpf_p - 1.5 * swap_p);
+                    if tr.elapsed_sec >= swap_start {
+                        let hp_p = ((tr.elapsed_sec - swap_start) / (tr.duration_sec - swap_start).max(0.4)).clamp(0.0, 1.0);
+                        let a_hpf = 20.0 * (1350.0 / 20.0_f64).powf(hp_p);
+                        self.decks[a_idx].strip.hpf.set_highpass(sr, a_hpf, 0.85);
+                    }
                 }
             }
             "drop_swap" => {
-                let cut_dur = (tr.beat_sec * 0.85).max(0.32);
-                let cut_start = (tr.swap_sec - cut_dur * 0.5).max(0.2);
-                let cut_end = (tr.swap_sec + cut_dur * 0.5).min(tr.duration_sec);
-                if tr.elapsed_sec < cut_start {
-                    let p = (tr.elapsed_sec / cut_start).clamp(0.0, 1.0);
-                    self.decks[b_idx].strip.xfade_gain = 0.68 * p;
-                    self.decks[a_idx].strip.xfade_gain = 1.0 - 0.12 * p;
-                } else {
-                    let p = ((tr.elapsed_sec - cut_start) / (cut_end - cut_start).max(0.05)).clamp(0.0, 1.0);
-                    self.decks[b_idx].strip.xfade_gain = 0.68 + 0.32 * p;
-                    self.decks[a_idx].strip.xfade_gain = 0.88 * (1.0 - p);
-                }
+                // Mids/Highs Build -> Instant Bar-1 Bass Drop + 1-Beat Echo Cut on Track A
+                let cut_dur = (tr.beat_sec * 0.75).max(0.25);
+                self.decks[b_idx].strip.xfade_gain = dj_mids_in(0.85, 0.86);
+                self.decks[a_idx].strip.xfade_gain = dj_hold_fade_out(cut_dur);
+
                 let echo_p = if tr.elapsed_sec >= tr.swap_sec - tr.beat_sec * 2.0 && tr.elapsed_sec <= tr.swap_sec + tr.beat_sec * 1.2 {
-                    0.65 * (1.0 - ((tr.elapsed_sec - tr.swap_sec).abs() / (tr.beat_sec * 2.0)).clamp(0.0, 1.0))
+                    0.68 * (1.0 - ((tr.elapsed_sec - tr.swap_sec).abs() / (tr.beat_sec * 2.0)).clamp(0.0, 1.0))
                 } else {
                     0.0
                 };
                 self.decks[a_idx].strip.echo_send = echo_p;
                 self.dsp.echo.feedback = if prog < 0.85 { 0.45 } else { 0.0 };
                 if update_filters {
-                    let p_low = ((tr.elapsed_sec - cut_start) / (cut_end - cut_start).max(0.05)).clamp(0.0, 1.0);
-                    let b_low = 220.0 * (20.0 / 220.0_f64).powf(p_low);
+                    let b_low = 260.0 * (20.0 / 260.0_f64).powf(swap_p);
                     self.decks[b_idx].strip.low_cut.set_highpass(sr, b_low, 0.72);
+                    self.decks[b_idx].strip.low_shelf.set_lowshelf(sr, 220.0, -22.0 * (1.0 - swap_p));
+                    let a_low = 20.0 * (260.0 / 20.0_f64).powf(swap_p);
+                    self.decks[a_idx].strip.low_cut.set_highpass(sr, a_low, 0.72);
+                    self.decks[a_idx].strip.low_shelf.set_lowshelf(sr, 220.0, -24.0 * swap_p);
                 }
             }
             "wash" => {
-                let p_in = (prog / 0.92).clamp(0.0, 1.0);
-                let p_out = (prog / 0.88).clamp(0.0, 1.0);
-                self.decks[b_idx].strip.xfade_gain = (p_in * FRAC_PI_2).sin();
-                self.decks[a_idx].strip.xfade_gain = (p_out * FRAC_PI_2).cos();
-                let rev_p = if tr.elapsed_sec <= tr.swap_sec {
-                    (tr.elapsed_sec / tr.swap_sec).clamp(0.0, 1.0) * 0.62
+                // Atmospheric Reverb Tail + Mids/Highs In -> Bar-1 Bass-Drop (zero volume dip!)
+                self.decks[b_idx].strip.xfade_gain = dj_mids_in(0.82, 0.94);
+                self.decks[a_idx].strip.xfade_gain = dj_hold_fade_out(((tr.duration_sec - tr.swap_sec) * 0.96).max(0.5));
+
+                let rev_start = (tr.swap_sec - tr.beat_sec * 4.0).max(0.05);
+                let rev_p = if tr.elapsed_sec < rev_start {
+                    0.0
+                } else if tr.elapsed_sec <= tr.swap_sec {
+                    ((tr.elapsed_sec - rev_start) / (tr.swap_sec - rev_start).max(0.1)).clamp(0.0, 1.0) * 0.55
                 } else {
-                    (1.0 - (tr.elapsed_sec - tr.swap_sec) / (tr.duration_sec - tr.swap_sec).max(0.5)).clamp(0.0, 1.0) * 0.62
+                    (1.0 - (tr.elapsed_sec - tr.swap_sec) / (tr.duration_sec - tr.swap_sec).max(0.5)).clamp(0.0, 1.0) * 0.55
                 };
                 self.decks[a_idx].strip.reverb_send = rev_p;
                 if update_filters {
-                    let b_lpf = 850.0 * (22000.0 / 850.0_f64).powf((prog / 0.72).clamp(0.0, 1.0));
-                    self.decks[b_idx].strip.lpf.set_lowpass(sr, b_lpf, 0.80);
-                    let a_hpf = 20.0 * (1900.0 / 20.0_f64).powf(p_in);
-                    self.decks[a_idx].strip.hpf.set_highpass(sr, a_hpf, 0.85);
-                    let p_swap = ((tr.elapsed_sec - (tr.swap_sec - tr.swap_dur * 0.5)) / tr.swap_dur).clamp(0.0, 1.0);
-                    let b_low = 200.0 * (20.0 / 200.0_f64).powf(p_swap);
+                    let b_low = 260.0 * (20.0 / 260.0_f64).powf(swap_p);
                     self.decks[b_idx].strip.low_cut.set_highpass(sr, b_low, 0.72);
+                    self.decks[b_idx].strip.low_shelf.set_lowshelf(sr, 220.0, -22.0 * (1.0 - swap_p));
+                    let a_low = 20.0 * (260.0 / 20.0_f64).powf(swap_p);
+                    self.decks[a_idx].strip.low_cut.set_highpass(sr, a_low, 0.72);
+                    self.decks[a_idx].strip.low_shelf.set_lowshelf(sr, 220.0, -24.0 * swap_p);
+                    if tr.elapsed_sec >= swap_start {
+                        let hp_p = ((tr.elapsed_sec - swap_start) / (tr.duration_sec - swap_start).max(0.4)).clamp(0.0, 1.0);
+                        let a_hpf = 20.0 * (1250.0 / 20.0_f64).powf(hp_p);
+                        self.decks[a_idx].strip.hpf.set_highpass(sr, a_hpf, 0.85);
+                    }
                 }
             }
             _ => {
-                // Classic Pioneer DJM Equal-Power Bass-Swap
-                self.decks[b_idx].strip.xfade_gain = fade_in;
-                self.decks[a_idx].strip.xfade_gain = fade_out;
-
-                let swap_start = (tr.swap_sec - tr.swap_dur * 0.5).max(0.2);
-                let swap_p = ((tr.elapsed_sec - swap_start) / tr.swap_dur).clamp(0.0, 1.0);
+                // True Club-DJ Bass-Swap:
+                // 1) Track A holds full 100% power while Track B's Mids & Highs rise cleanly (bass killed)
+                // 2) On Bar-1 downbeat (`swap_sec`), crisp 150 ms Bass-Swap: A bass OUT, B bass FULL IN!
+                // 3) After Bass-Drop, Track A's remaining Mids & Highs fade smoothly out!
+                self.decks[b_idx].strip.xfade_gain = dj_mids_in(0.78, 0.95);
+                self.decks[a_idx].strip.xfade_gain = dj_hold_fade_out((tr.duration_sec - tr.swap_sec).max(0.5));
 
                 if tr.bass_swap && !tr.swap_announced && tr.elapsed_sec >= tr.swap_sec {
                     tr.swap_announced = true;
-                    let msg = format!("🔥 BASS-SWAP! ({}) → {}", tr.sync_label, tr.next_label);
+                    let msg = format!("🔥 BASS DROP! ({}) → {}", tr.sync_label, tr.next_label);
                     self.transition_status = msg.clone();
                     self.emit(EngineNotification::TransitionStatus { message: msg });
                 }
 
                 if update_filters {
-                    let b_hi = -2.5 * (1.0 - (prog / 0.45).clamp(0.0, 1.0));
+                    let hi_p = (tr.elapsed_sec / (tr.swap_sec * 0.35).max(0.4)).clamp(0.0, 1.0);
+                    let b_hi = -1.0 * (1.0 - hi_p);
                     self.decks[b_idx].strip.high_shelf.set_highshelf(sr, 5500.0, b_hi);
-                    self.decks[a_idx].strip.mid_peak.set_peaking(sr, 1000.0, 0.7, -3.2 * prog);
+
+                    let pre_mid = (tr.elapsed_sec / tr.swap_sec.max(0.2)).clamp(0.0, 1.0);
+                    self.decks[a_idx].strip.mid_peak.set_peaking(sr, 1000.0, 0.7, -1.5 * pre_mid - 1.0 * swap_p);
 
                     if tr.bass_swap {
-                        let b_low = 210.0 * (20.0 / 210.0_f64).powf(swap_p);
+                        let b_low = 260.0 * (20.0 / 260.0_f64).powf(swap_p);
                         self.decks[b_idx].strip.low_cut.set_highpass(sr, b_low, 0.72);
-                        self.decks[b_idx].strip.low_shelf.set_lowshelf(sr, 220.0, -14.0 * (1.0 - swap_p));
+                        self.decks[b_idx].strip.low_shelf.set_lowshelf(sr, 220.0, -22.0 * (1.0 - swap_p));
 
-                        let a_low = 20.0 * (220.0 / 20.0_f64).powf(swap_p);
+                        let a_low = 20.0 * (260.0 / 20.0_f64).powf(swap_p);
                         self.decks[a_idx].strip.low_cut.set_highpass(sr, a_low, 0.72);
-                        self.decks[a_idx].strip.low_shelf.set_lowshelf(sr, 220.0, -15.0 * swap_p);
+                        self.decks[a_idx].strip.low_shelf.set_lowshelf(sr, 220.0, -24.0 * swap_p);
                     }
-                    if tr.hpf_sweep && tr.elapsed_sec >= tr.swap_sec {
-                        let hp_p = ((tr.elapsed_sec - tr.swap_sec) / (tr.duration_sec - tr.swap_sec).max(0.5)).clamp(0.0, 1.0);
-                        let a_hpf = 20.0 * (1400.0 / 20.0_f64).powf(hp_p);
+                    if tr.hpf_sweep && tr.elapsed_sec >= swap_start {
+                        let hp_p = ((tr.elapsed_sec - swap_start) / (tr.duration_sec - swap_start).max(0.4)).clamp(0.0, 1.0);
+                        let a_hpf = 20.0 * (950.0 / 20.0_f64).powf(hp_p);
                         self.decks[a_idx].strip.hpf.set_highpass(sr, a_hpf, 0.85);
                     }
                 }
@@ -1646,5 +1743,72 @@ mod tests {
                 assert!(err_ms < 2.0, "beats drifted by {err_ms:.2} ms during mix!");
             }
         }
+    }
+
+    #[test]
+    fn club_bass_swap_holds_track_a_full_and_brings_b_mids_before_drop() {
+        let mut st = SharedState::new(48_000);
+        st.settings.mode = "automix".to_string();
+        st.settings.automix_beats = 32;
+        st.settings.automix_style = "bass_swap".to_string();
+
+        let meta_a = make_meta_with_bpm(136.0, 136.0, 0.20, 100);
+        let meta_b = make_meta_with_bpm(136.0, 136.0, 0.20, 100);
+
+        let sr = 44_100u32;
+        let frames = (sr as usize) * 200;
+        let dummy = Arc::new(DecodedTrack {
+            samples: vec![0.0; frames * 2],
+            sample_rate: sr,
+            bit_depth: 16,
+            total_frames: frames,
+            duration_sec: 200.0,
+        });
+
+        st.decks[0].track = Some(Arc::clone(&dummy));
+        st.decks[0].meta = Some(meta_a);
+        st.decks[0].frame_pos = 120.0 * (sr as f64);
+        st.decks[0].playing = true;
+
+        st.decks[1].track = Some(dummy);
+        st.decks[1].meta = Some(meta_b);
+        st.standby_ready = true;
+        st.standby_meta_ready = true;
+
+        st.start_transition_now("automix", 14.1);
+        let swap_sec = st.transition.as_ref().expect("active transition").swap_sec;
+
+        // Advance to ~85% of pre-swap phase: Track A MUST still be at full 1.00, Track B Mids/Highs already >= 0.90!
+        let mut out_buf = vec![(0.0, 0.0); 512];
+        let pre_blocks = ((swap_sec * 0.85) * 48_000.0 / 512.0) as usize;
+        for _ in 0..pre_blocks {
+            st.render_audio(48_000, &mut out_buf);
+        }
+        assert!(
+            (st.decks[0].strip.xfade_gain - 1.0).abs() < 1e-6,
+            "Track A dipped before Bass-Drop! gain={}",
+            st.decks[0].strip.xfade_gain
+        );
+        assert!(
+            st.decks[1].strip.xfade_gain >= 0.90,
+            "Track B Mids & Highs not brought in before Bass-Drop! gain={}",
+            st.decks[1].strip.xfade_gain
+        );
+
+        // Advance past swap_sec + 2.0s: Track B MUST be at full 1.00 and Track A fading out cleanly!
+        let post_blocks = ((swap_sec * 0.15 + 2.0) * 48_000.0 / 512.0) as usize;
+        for _ in 0..post_blocks {
+            st.render_audio(48_000, &mut out_buf);
+        }
+        assert!(
+            (st.decks[1].strip.xfade_gain - 1.0).abs() < 1e-6,
+            "Track B not at full 1.0 after Bass-Drop! gain={}",
+            st.decks[1].strip.xfade_gain
+        );
+        assert!(
+            st.decks[0].strip.xfade_gain < 0.95,
+            "Track A did not fade out after Bass-Drop! gain={}",
+            st.decks[0].strip.xfade_gain
+        );
     }
 }

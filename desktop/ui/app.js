@@ -265,6 +265,7 @@
       mix_out_sec: typeof track.mix_out_sec === "number" ? track.mix_out_sec : null,
       is_mixed_album: Boolean(track.is_mixed_album),
       downbeats: Array.isArray(track.downbeats) ? track.downbeats : [],
+      segments: Array.isArray(track.segments) ? track.segments : [],
       queue_index: qIndex,
       match_reason: track.match_reason || null,
     };
@@ -341,6 +342,7 @@
         mix_in_sec: data.mix_in_sec ?? track.mix_in_sec,
         mix_out_sec: data.mix_out_sec ?? track.mix_out_sec,
         downbeats: Array.isArray(data.downbeats) ? data.downbeats : [],
+        segments: Array.isArray(data.segments) ? data.segments : [],
       });
       if (invoke) {
         await invoke("update_active_meta", { meta: buildTrackMeta(track, idx) });
@@ -412,6 +414,7 @@
           mix_in_sec: data.mix_in_sec ?? nextTrack.mix_in_sec,
           mix_out_sec: data.mix_out_sec ?? nextTrack.mix_out_sec,
           downbeats: Array.isArray(data.downbeats) ? data.downbeats : [],
+          segments: Array.isArray(data.segments) ? data.segments : [],
           _cachedAnalysis: data,
         });
         invoke("update_standby_meta", { meta: buildTrackMeta(nextTrack, nextIdx) }).catch(() => {});

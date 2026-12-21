@@ -56,6 +56,56 @@
   }
 
   /**
+   * Club-DJ Incoming Fader Curve:
+   * Brings Track B's Mids & Highs up smoothly and clearly BEFORE the Bass-Swap
+   * (while Track B's bass is killed), holds strong presence up to the swap bar,
+   * and steps to full 1.0 right on the Bass-Drop so there is ZERO energy dip!
+   */
+  function makeDjMidsInCurve(riseEndFrac, preSwapGain = 0.94, swapFrac = 0.5, steps = 128) {
+    const curve = new Float32Array(steps);
+    const rEnd = Math.max(0.08, Math.min(swapFrac, riseEndFrac));
+    const sEnd = Math.min(1.0, swapFrac + 0.03);
+    for (let i = 0; i < steps; i++) {
+      const x = i / (steps - 1);
+      if (x <= rEnd) {
+        const p = x / rEnd;
+        curve[i] = Math.max(0.0001, Math.sin(p * Math.PI * 0.5) * preSwapGain);
+      } else if (x < swapFrac) {
+        curve[i] = preSwapGain;
+      } else if (x < sEnd) {
+        const p = (x - swapFrac) / Math.max(0.001, sEnd - swapFrac);
+        curve[i] = preSwapGain + (1.0 - preSwapGain) * p;
+      } else {
+        curve[i] = 1.0;
+      }
+    }
+    return curve;
+  }
+
+  /**
+   * Club-DJ Outgoing Fader Curve:
+   * Holds Track A at full 1.0 energy right up to the last beat before the Bass-Swap,
+   * then smoothly fades out Track A's remaining Mids & Highs AFTER Track B's bass drops in!
+   */
+  function makeDjHoldFadeOutCurve(holdFrac, fadeEndFrac = 1.0, steps = 128) {
+    const curve = new Float32Array(steps);
+    const hFrac = Math.max(0.05, Math.min(0.92, holdFrac));
+    const fEnd = Math.max(hFrac + 0.05, Math.min(1.0, fadeEndFrac));
+    for (let i = 0; i < steps; i++) {
+      const x = i / (steps - 1);
+      if (x <= hFrac) {
+        curve[i] = 1.0;
+      } else if (x >= fEnd) {
+        curve[i] = 0.0001;
+      } else {
+        const p = (x - hFrac) / (fEnd - hFrac);
+        curve[i] = Math.max(0.0001, Math.cos(p * Math.PI * 0.5));
+      }
+    }
+    return curve;
+  }
+
+  /**
    * Transparent True-Peak Soft-Clipper curve:
    * - 100% linear (bit-transparent y = x) up to -1.4 dBFS (0.85)
    * - Smooth hyperbolic tangent knee above 0.85 with an asymptotic ceiling at -0.3 dBFS (0.965)
@@ -1123,24 +1173,69 @@
         return requested;
       }
 
-      // Smart Auto DJ: smooth Trance club blends (never harsh hard-cuts!)
+      // Smart Auto DJ: prioritize true Club EQ Bass-Swap (Mids/Highs in first, bass drop on Bar 1!)
       const bpmGap = bpmB ? Math.abs(bpmA - bpmB) : 0;
       const rateDiff = Math.abs(matchedRate - 1.0);
 
       let pool;
       if (bpmGap > 7.5 || rateDiff > 0.065) {
         pool = ["echo_out", "wash"];
-      } else if (bpmGap <= 2.5) {
-        pool = ["bass_swap", "filter_blend", "bass_swap", "wash", "echo_out"];
+      } else if (bpmGap <= 3.5) {
+        // Heavily favor Club Bass-Swap (~60%) with occasional Echo Out / Filter Blend / Wash variety
+        pool = ["bass_swap", "bass_swap", "bass_swap", "filter_blend", "echo_out", "wash"];
       } else {
-        pool = ["filter_blend", "bass_swap", "wash", "echo_out"];
+        pool = ["bass_swap", "bass_swap", "filter_blend", "echo_out", "wash"];
       }
 
-      const filtered = pool.filter((s) => s !== this.lastAutomixStyle);
+      // Allow back-to-back bass_swap occasionally, never repeat FX-heavy styles back-to-back
+      const filtered =
+        this.lastAutomixStyle && this.lastAutomixStyle !== "bass_swap"
+          ? pool.filter((s) => s !== this.lastAutomixStyle)
+          : pool;
       const choices = filtered.length ? filtered : pool;
       const chosen = choices[Math.floor(Math.random() * choices.length)];
       this.lastAutomixStyle = chosen;
       return chosen;
+    }
+
+    /**
+     * Compute the exact wall-clock seconds into the transition where Track B's bass drops in
+     * (right on Beat 1 after the last beat of Track A's phrase / drop / groove!).
+     */
+    _computeSwapSec(active, gridA, T, beatSec, barsCount) {
+      const rateA = active.audio.playbackRate || 1.0;
+      const posA = active.audio.currentTime || 0;
+      const minSwap = Math.max(2.0, T * 0.30);
+      const maxSwap = Math.min(T - 1.5, T * 0.72);
+      const halfBars = Math.max(1, Math.round(barsCount / 2));
+      let targetSwapSec = Math.min(maxSwap, Math.max(minSwap, halfBars * beatSec * 4.0));
+
+      // 1) Prefer an exact TrackSense AI section boundary (end of drop/groove -> start of outro) inside the window!
+      const segs = Array.isArray(active.meta && active.meta.segments) ? active.meta.segments : [];
+      for (const seg of segs) {
+        if (!seg || typeof seg.start !== "number") continue;
+        const lbl = String(seg.label || "").toLowerCase();
+        if (lbl === "outro" || lbl === "break" || lbl === "breakdown") {
+          const wallDelta = (seg.start - posA) / rateA;
+          if (wallDelta >= minSwap && wallDelta <= maxSwap) {
+            targetSwapSec = wallDelta;
+            break;
+          }
+        }
+      }
+
+      // 2) Snap cleanly onto Track A's nearest Bar-1 downbeat so Bass-Swap hits exact Beat 1 after Beat 4!
+      if (gridA && gridA.hasDownbeats && gridA.downbeats.length >= 4) {
+        const targetTrackA = posA + targetSwapSec * rateA;
+        const snappedA = this._snapToDownbeats(targetTrackA, gridA.downbeats, (gridA.barSec || beatSec * 4.0) * 0.65);
+        if (snappedA !== null) {
+          const snappedWall = (snappedA - posA) / rateA;
+          if (snappedWall >= minSwap * 0.85 && snappedWall <= maxSwap * 1.05) {
+            targetSwapSec = snappedWall;
+          }
+        }
+      }
+      return Math.min(Math.max(targetSwapSec, 1.5), Math.max(1.6, T - 1.2));
     }
 
     _executeTransition(active, standby, plan) {
@@ -1282,181 +1377,210 @@
         const keyStr = metaB.camelot_key ? ` [${metaB.camelot_key}]` : "";
 
         const t0 = this.ctx.currentTime;
-        // Snap Bass-Swap midpoint cleanly to an exact 4-beat bar boundary!
-        const halfBars = Math.max(1, Math.round(barsCount / 2));
-        const swapSec = Math.min(T * 0.65, Math.max(T * 0.35, halfBars * beatSec * 4.0));
+        // Snap Bass-Swap exactly onto Track A's phrase/outro Bar-1 downbeat (right after Beat 4!)
+        const swapSec = this._computeSwapSec(active, gridA, T, beatSec, barsCount);
+        const swapFrac = Math.min(0.75, Math.max(0.25, swapSec / T));
         const swapTime = t0 + swapSec;
-        const swapDur = Math.max(0.75, Math.min(1.8, beatSec * 2.0)); // silky 2-beat bass crossfade!
+        // Crisp 1/3-beat club DJ Bass-Swap (~150ms) right on Bar 1 (not a muddy 1.8s crossfade!)
+        const swapDur = Math.max(0.12, Math.min(0.22, beatSec * 0.35));
+        const swapStart = Math.max(t0 + 0.1, swapTime - 0.03);
+        const swapEnd = Math.min(t0 + T - 0.05, swapStart + swapDur);
         const echoTime = Math.max(0.18, Math.min(1.1, beatSec * 0.75)); // 3/4-beat Pioneer DJM trance echo
+
+        // Helper: apply crisp Club DJ Bass-Swap (B bass killed until Bar 1, then instant swap A->B!)
+        const scheduleCrispBassSwap = (enabled = true) => {
+          standby.lowCut.frequency.cancelScheduledValues(t0);
+          standby.lowShelf.gain.cancelScheduledValues(t0);
+          active.lowCut.frequency.cancelScheduledValues(t0);
+          active.lowShelf.gain.cancelScheduledValues(t0);
+          if (!enabled) {
+            standby.lowCut.frequency.setValueAtTime(20, t0);
+            standby.lowShelf.gain.setValueAtTime(0, t0);
+            active.lowCut.frequency.setValueAtTime(20, t0);
+            active.lowShelf.gain.setValueAtTime(0, t0);
+            return;
+          }
+          // Track B: bass completely out while Mids & Highs come in, then punch in on Bar 1!
+          standby.lowCut.frequency.setValueAtTime(260, t0);
+          standby.lowCut.frequency.setValueAtTime(260, swapStart);
+          standby.lowCut.frequency.exponentialRampToValueAtTime(20, swapEnd);
+
+          standby.lowShelf.gain.setValueAtTime(-22.0, t0);
+          standby.lowShelf.gain.setValueAtTime(-22.0, swapStart);
+          standby.lowShelf.gain.linearRampToValueAtTime(0.0, swapEnd);
+
+          // Track A: full bass right up to the last beat, then cleanly out on Bar 1!
+          active.lowCut.frequency.setValueAtTime(20, t0);
+          active.lowCut.frequency.setValueAtTime(20, swapStart);
+          active.lowCut.frequency.exponentialRampToValueAtTime(260, swapEnd);
+
+          active.lowShelf.gain.setValueAtTime(0.0, t0);
+          active.lowShelf.gain.setValueAtTime(0.0, swapStart);
+          active.lowShelf.gain.linearRampToValueAtTime(-24.0, swapEnd);
+        };
 
         if (canBeatmatch && bpmB) {
           this._startGentleDriftGuard(active, standby, gridA, gridB, matchedRate);
         }
 
         if (style === "echo_out") {
-          // === STYLE 2: SMOOTH PIONEER DJM 3/4-BEAT ECHO OUT ===
-          this.echoDelay.delayTime.cancelScheduledValues(t0);
-          this.echoDelay.delayTime.setValueAtTime(echoTime, t0);
-          this.echoFeedback.gain.cancelScheduledValues(t0);
-          this.echoFeedback.gain.setValueAtTime(0.50, t0);
-          this.echoFeedback.gain.linearRampToValueAtTime(0.48, t0 + T * 0.75);
-          this.echoFeedback.gain.linearRampToValueAtTime(0.0, t0 + T);
-
-          standby.xfadeGain.gain.cancelScheduledValues(t0);
-          standby.xfadeGain.gain.setValueCurveAtTime(FADE_IN_CURVE, t0, T * 0.78);
-          standby.lowCut.frequency.cancelScheduledValues(t0);
-          standby.lowCut.frequency.setValueAtTime(190, t0);
-          standby.lowCut.frequency.exponentialRampToValueAtTime(20, swapTime);
-
-          active.echoSend.gain.cancelScheduledValues(t0);
-          active.echoSend.gain.setValueAtTime(0.0, t0);
-          active.echoSend.gain.linearRampToValueAtTime(0.70, swapTime);
-          active.echoSend.gain.linearRampToValueAtTime(0.0, Math.min(t0 + T, swapTime + beatSec * 4.0));
-
-          active.hpf.frequency.cancelScheduledValues(t0);
-          active.hpf.frequency.setValueAtTime(20, t0);
-          active.hpf.frequency.exponentialRampToValueAtTime(1400, t0 + T * 0.88);
-
-          active.xfadeGain.gain.cancelScheduledValues(t0);
-          active.xfadeGain.gain.setValueCurveAtTime(FADE_OUT_CURVE, t0, T * 0.82);
-
-          this._emitTransitionStatus(`🌊 Echo Out (3/4b DJM • ${syncText}) → ${this.transitionNextLabel}${keyStr}`);
-        } else if (style === "filter_blend") {
-          // === STYLE 3: SILKY DUAL FILTER BLEND (WARM LPF IN + HPF OUT) ===
-          standby.xfadeGain.gain.cancelScheduledValues(t0);
-          standby.xfadeGain.gain.setValueCurveAtTime(FADE_IN_CURVE, t0, T);
-          standby.lpf.frequency.cancelScheduledValues(t0);
-          standby.lpf.frequency.setValueAtTime(520, t0);
-          standby.lpf.frequency.exponentialRampToValueAtTime(22000, t0 + T * 0.78);
-          standby.lowCut.frequency.cancelScheduledValues(t0);
-          standby.lowCut.frequency.setValueAtTime(190, t0);
-          standby.lowCut.frequency.exponentialRampToValueAtTime(20, swapTime);
-
-          active.midPeak.gain.cancelScheduledValues(t0);
-          active.midPeak.gain.setValueAtTime(0.0, t0);
-          active.midPeak.gain.linearRampToValueAtTime(-2.5, swapTime);
-          active.midPeak.gain.linearRampToValueAtTime(-4.0, t0 + T);
-
-          active.xfadeGain.gain.cancelScheduledValues(t0);
-          active.xfadeGain.gain.setValueCurveAtTime(FADE_OUT_CURVE, t0, T);
-          active.hpf.frequency.cancelScheduledValues(t0);
-          active.hpf.frequency.setValueAtTime(20, t0);
-          active.hpf.frequency.exponentialRampToValueAtTime(1900, t0 + T);
-
-          this._emitTransitionStatus(`🎚 Filter Blend (LPF In / HPF Out • ${syncText}) → ${this.transitionNextLabel}${keyStr}`);
-        } else if (style === "drop_swap") {
-          // === STYLE 4: PHRASE DROP-SWAP (CLEAN 1-BEAT HANDOVER + ECHO TAIL) ===
-          const cutDur = Math.max(0.32, beatSec * 0.85);
+          // === STYLE 2: CLUB MIDS/HIGHS IN + BAR-1 BASS DROP + DJM 3/4-BEAT ECHO OUT ===
           this.echoDelay.delayTime.cancelScheduledValues(t0);
           this.echoDelay.delayTime.setValueAtTime(echoTime, t0);
           this.echoFeedback.gain.cancelScheduledValues(t0);
           this.echoFeedback.gain.setValueAtTime(0.48, t0);
-          this.echoFeedback.gain.linearRampToValueAtTime(0.42, swapTime + beatSec * 2);
+          this.echoFeedback.gain.linearRampToValueAtTime(0.44, t0 + T * 0.80);
           this.echoFeedback.gain.linearRampToValueAtTime(0.0, t0 + T);
 
-          standby.xfadeGain.gain.cancelScheduledValues(t0);
-          standby.xfadeGain.gain.setValueAtTime(0.0001, t0);
-          standby.xfadeGain.gain.linearRampToValueAtTime(0.68, Math.max(t0 + 0.5, swapTime - cutDur));
-          standby.xfadeGain.gain.linearRampToValueAtTime(1.0, swapTime + cutDur * 0.5);
+          // Track B Mids & Highs rise smoothly BEFORE swap; Track A stays 100% full until swap!
+          const inCurve = makeDjMidsInCurve(swapFrac * 0.80, 0.94, swapFrac, 128);
+          const outEndFrac = Math.min(1.0, swapFrac + Math.min(0.42, (beatSec * 4.5) / T));
+          const outCurve = makeDjHoldFadeOutCurve(swapFrac, outEndFrac, 128);
 
-          standby.lowCut.frequency.cancelScheduledValues(t0);
-          standby.lowCut.frequency.setValueAtTime(220, t0);
-          standby.lowCut.frequency.setValueAtTime(220, Math.max(t0 + 0.1, swapTime - cutDur * 0.5));
-          standby.lowCut.frequency.exponentialRampToValueAtTime(20, swapTime + cutDur * 0.5);
+          standby.xfadeGain.gain.cancelScheduledValues(t0);
+          standby.xfadeGain.gain.setValueCurveAtTime(inCurve, t0, T);
+          active.xfadeGain.gain.cancelScheduledValues(t0);
+          active.xfadeGain.gain.setValueCurveAtTime(outCurve, t0, T);
+
+          scheduleCrispBassSwap(true);
+
+          // Catch Track A's last 2 beats into the 3/4-beat DJM echo tail right into the Bass-Drop!
+          const echoInStart = Math.max(t0 + 0.05, swapTime - beatSec * 2.5);
+          active.echoSend.gain.cancelScheduledValues(t0);
+          active.echoSend.gain.setValueAtTime(0.0, t0);
+          active.echoSend.gain.setValueAtTime(0.0, echoInStart);
+          active.echoSend.gain.linearRampToValueAtTime(0.62, swapTime);
+          active.echoSend.gain.linearRampToValueAtTime(0.0, Math.min(t0 + T, swapTime + beatSec * 2.0));
+
+          // Keep Track A's tone full until the Bass-Drop, then gentle HPF on the tail
+          active.hpf.frequency.cancelScheduledValues(t0);
+          active.hpf.frequency.setValueAtTime(20, t0);
+          active.hpf.frequency.setValueAtTime(20, swapStart);
+          active.hpf.frequency.exponentialRampToValueAtTime(950, t0 + T * 0.92);
+
+          this._emitTransitionStatus(`🌊 Echo Out + Bass-Drop (3/4b DJM • ${syncText}) → ${this.transitionNextLabel}${keyStr}`);
+        } else if (style === "filter_blend") {
+          // === STYLE 3: CLUB MIDS/HIGHS FILTER OPENING + BAR-1 BASS-SWAP + POST-SWAP HPF OUT ===
+          const inCurve = makeDjMidsInCurve(swapFrac * 0.78, 0.95, swapFrac, 128);
+          const outCurve = makeDjHoldFadeOutCurve(swapFrac, 1.0, 128);
+
+          standby.xfadeGain.gain.cancelScheduledValues(t0);
+          standby.xfadeGain.gain.setValueCurveAtTime(inCurve, t0, T);
+          active.xfadeGain.gain.cancelScheduledValues(t0);
+          active.xfadeGain.gain.setValueCurveAtTime(outCurve, t0, T);
+
+          // Musical warm opening from 2.4 kHz -> 22 kHz (mids stay crystal clear, highs bloom smoothly!)
+          standby.lpf.frequency.cancelScheduledValues(t0);
+          standby.lpf.frequency.setValueAtTime(2400, t0);
+          standby.lpf.frequency.exponentialRampToValueAtTime(22000, swapTime);
+
+          scheduleCrispBassSwap(true);
+
+          // Gentle mid carve on Track A only right around overlap so neither track feels dipped
+          active.midPeak.gain.cancelScheduledValues(t0);
+          active.midPeak.gain.setValueAtTime(0.0, t0);
+          active.midPeak.gain.linearRampToValueAtTime(-1.5, swapTime);
+          active.midPeak.gain.linearRampToValueAtTime(-3.0, t0 + T);
+
+          // HPF on Track A ONLY starts AFTER the Bass-Drop so Track A never sounds thin beforehand!
+          active.hpf.frequency.cancelScheduledValues(t0);
+          active.hpf.frequency.setValueAtTime(20, t0);
+          active.hpf.frequency.setValueAtTime(20, swapStart);
+          active.hpf.frequency.exponentialRampToValueAtTime(1350, t0 + T);
+
+          this._emitTransitionStatus(`🎚 Filter Blend + Bass-Drop (${syncText}) → ${this.transitionNextLabel}${keyStr}`);
+        } else if (style === "drop_swap") {
+          // === STYLE 4: PHRASE DROP-SWAP (MIDS/HIGHS BUILD + INSTANT BAR-1 BASS DROP + ECHO TAIL) ===
+          const cutDur = Math.max(0.25, beatSec * 0.75);
+          this.echoDelay.delayTime.cancelScheduledValues(t0);
+          this.echoDelay.delayTime.setValueAtTime(echoTime, t0);
+          this.echoFeedback.gain.cancelScheduledValues(t0);
+          this.echoFeedback.gain.setValueAtTime(0.46, t0);
+          this.echoFeedback.gain.linearRampToValueAtTime(0.40, Math.min(t0 + T, swapTime + beatSec * 2));
+          this.echoFeedback.gain.linearRampToValueAtTime(0.0, t0 + T);
+
+          const inCurve = makeDjMidsInCurve(swapFrac * 0.85, 0.86, swapFrac, 128);
+          const outEndFrac = Math.min(1.0, swapFrac + Math.max(0.06, cutDur / T));
+          const outCurve = makeDjHoldFadeOutCurve(swapFrac, outEndFrac, 128);
+
+          standby.xfadeGain.gain.cancelScheduledValues(t0);
+          standby.xfadeGain.gain.setValueCurveAtTime(inCurve, t0, T);
+          active.xfadeGain.gain.cancelScheduledValues(t0);
+          active.xfadeGain.gain.setValueCurveAtTime(outCurve, t0, T);
+
+          scheduleCrispBassSwap(true);
 
           active.echoSend.gain.cancelScheduledValues(t0);
           active.echoSend.gain.setValueAtTime(0.0, t0);
           active.echoSend.gain.setValueAtTime(0.0, Math.max(t0 + 0.05, swapTime - beatSec * 2.0));
-          active.echoSend.gain.linearRampToValueAtTime(0.75, Math.max(t0 + 0.15, swapTime));
+          active.echoSend.gain.linearRampToValueAtTime(0.70, Math.max(t0 + 0.15, swapTime));
           active.echoSend.gain.linearRampToValueAtTime(0.0, Math.min(t0 + T, swapTime + beatSec * 1.2));
 
-          active.xfadeGain.gain.cancelScheduledValues(t0);
-          active.xfadeGain.gain.setValueAtTime(1.0, t0);
-          active.xfadeGain.gain.linearRampToValueAtTime(0.88, Math.max(t0 + 0.2, swapTime - cutDur * 0.4));
-          active.xfadeGain.gain.linearRampToValueAtTime(0.0001, swapTime + cutDur * 0.6);
-
-          this._emitTransitionStatus(`⚡ Drop-Swap (${syncText} • Swap in ${Math.round(swapSec)}s) → ${this.transitionNextLabel}${keyStr}`);
+          this._emitTransitionStatus(`⚡ Drop-Swap (${syncText} • Drop in ${Math.round(swapSec)}s) → ${this.transitionNextLabel}${keyStr}`);
         } else if (style === "wash") {
-          // === STYLE 5: VELVETY BREAKDOWN WASH (STEREO HALL REVERB + EQUAL-POWER BLEND) ===
-          standby.xfadeGain.gain.cancelScheduledValues(t0);
-          standby.xfadeGain.gain.setValueCurveAtTime(FADE_IN_CURVE, t0, T * 0.92);
-          standby.lpf.frequency.cancelScheduledValues(t0);
-          standby.lpf.frequency.setValueAtTime(850, t0);
-          standby.lpf.frequency.exponentialRampToValueAtTime(22000, t0 + T * 0.72);
-          standby.lowCut.frequency.cancelScheduledValues(t0);
-          standby.lowCut.frequency.setValueAtTime(200, t0);
-          standby.lowCut.frequency.setValueAtTime(200, Math.max(t0 + 0.1, swapTime - swapDur * 0.5));
-          standby.lowCut.frequency.exponentialRampToValueAtTime(20, swapTime + swapDur * 0.5);
+          // === STYLE 5: ATMOSPHERIC REVERB TAIL + MIDS/HIGHS IN + BAR-1 BASS-DROP ===
+          const inCurve = makeDjMidsInCurve(swapFrac * 0.82, 0.94, swapFrac, 128);
+          const outCurve = makeDjHoldFadeOutCurve(swapFrac, 0.96, 128);
 
+          standby.xfadeGain.gain.cancelScheduledValues(t0);
+          standby.xfadeGain.gain.setValueCurveAtTime(inCurve, t0, T);
+          active.xfadeGain.gain.cancelScheduledValues(t0);
+          active.xfadeGain.gain.setValueCurveAtTime(outCurve, t0, T);
+
+          scheduleCrispBassSwap(true);
+
+          // Build stereo Hall Reverb on Track A over the final 4 beats into the Bass-Drop
+          const revStart = Math.max(t0 + 0.05, swapTime - beatSec * 4.0);
           active.reverbSend.gain.cancelScheduledValues(t0);
           active.reverbSend.gain.setValueAtTime(0.0, t0);
-          active.reverbSend.gain.linearRampToValueAtTime(0.68, swapTime);
-          active.reverbSend.gain.linearRampToValueAtTime(0.0, t0 + T * 0.95);
+          active.reverbSend.gain.setValueAtTime(0.0, revStart);
+          active.reverbSend.gain.linearRampToValueAtTime(0.55, swapTime);
+          active.reverbSend.gain.linearRampToValueAtTime(0.0, t0 + T * 0.96);
 
           active.hpf.frequency.cancelScheduledValues(t0);
           active.hpf.frequency.setValueAtTime(20, t0);
-          active.hpf.frequency.exponentialRampToValueAtTime(1900, t0 + T * 0.92);
+          active.hpf.frequency.setValueAtTime(20, swapStart);
+          active.hpf.frequency.exponentialRampToValueAtTime(1250, t0 + T * 0.95);
 
-          active.xfadeGain.gain.cancelScheduledValues(t0);
-          active.xfadeGain.gain.setValueCurveAtTime(FADE_OUT_CURVE, t0, T * 0.88);
-
-          this._emitTransitionStatus(`✨ Breakdown Wash (Hall Reverb • ${syncText}) → ${this.transitionNextLabel}${keyStr}`);
+          this._emitTransitionStatus(`✨ Reverb Wash + Bass-Drop (${syncText}) → ${this.transitionNextLabel}${keyStr}`);
         } else {
-          // === STYLE 1: SILKY PIONEER DJM EQUAL-POWER BASS-SWAP ===
+          // === STYLE 1: TRUE CLUB-DJ BASS-SWAP (MIDS & HIGHS IN FIRST -> BAR-1 BASS DROP -> OUTRO FADE) ===
+          const inCurve = makeDjMidsInCurve(swapFrac * 0.78, 0.95, swapFrac, 128);
+          const outCurve = makeDjHoldFadeOutCurve(swapFrac, 1.0, 128);
+
           standby.xfadeGain.gain.cancelScheduledValues(t0);
-          standby.xfadeGain.gain.setValueCurveAtTime(FADE_IN_CURVE, t0, T);
+          standby.xfadeGain.gain.setValueCurveAtTime(inCurve, t0, T);
 
+          // Keep Track B's Mids & Highs bright & clear right away (only tiny -1dB softening on bar 1)
           standby.highShelf.gain.cancelScheduledValues(t0);
-          standby.highShelf.gain.setValueAtTime(-2.5, t0);
-          standby.highShelf.gain.linearRampToValueAtTime(0.0, t0 + T * 0.45);
+          standby.highShelf.gain.setValueAtTime(-1.0, t0);
+          standby.highShelf.gain.linearRampToValueAtTime(0.0, t0 + Math.max(0.5, swapSec * 0.35));
 
-          // Gentle mid-carve on Deck A during overlap keeps headroom flat (no limiter pumping!)
+          // Track A stays at FULL 100% power right up to the swap bar (only subtle -1.5dB mid room)
           active.midPeak.gain.cancelScheduledValues(t0);
           active.midPeak.gain.setValueAtTime(0.0, t0);
-          active.midPeak.gain.linearRampToValueAtTime(-2.5, swapTime);
-          active.midPeak.gain.linearRampToValueAtTime(-3.5, t0 + T);
+          active.midPeak.gain.linearRampToValueAtTime(-1.5, swapTime);
+          active.midPeak.gain.linearRampToValueAtTime(-2.5, t0 + T);
 
           active.xfadeGain.gain.cancelScheduledValues(t0);
-          active.xfadeGain.gain.setValueCurveAtTime(FADE_OUT_CURVE, t0, T);
+          active.xfadeGain.gain.setValueCurveAtTime(outCurve, t0, T);
 
-          if (this.settings.bassSwap) {
-            const swapStart = Math.max(t0 + 0.2, swapTime - swapDur * 0.5);
-            const swapEnd = Math.min(t0 + T - 0.1, swapTime + swapDur * 0.5);
+          scheduleCrispBassSwap(Boolean(this.settings.bassSwap));
 
-            standby.lowCut.frequency.cancelScheduledValues(t0);
-            standby.lowCut.frequency.setValueAtTime(210, t0);
-            standby.lowCut.frequency.setValueAtTime(210, swapStart);
-            standby.lowCut.frequency.exponentialRampToValueAtTime(20, swapEnd);
-
-            standby.lowShelf.gain.cancelScheduledValues(t0);
-            standby.lowShelf.gain.setValueAtTime(-14.0, t0);
-            standby.lowShelf.gain.setValueAtTime(-14.0, swapStart);
-            standby.lowShelf.gain.linearRampToValueAtTime(0.0, swapEnd);
-
-            active.lowCut.frequency.cancelScheduledValues(t0);
-            active.lowCut.frequency.setValueAtTime(20, t0);
-            active.lowCut.frequency.setValueAtTime(20, swapStart);
-            active.lowCut.frequency.exponentialRampToValueAtTime(220, swapEnd);
-
-            active.lowShelf.gain.cancelScheduledValues(t0);
-            active.lowShelf.gain.setValueAtTime(0.0, t0);
-            active.lowShelf.gain.setValueAtTime(0.0, swapStart);
-            active.lowShelf.gain.linearRampToValueAtTime(-15.0, swapEnd);
-          }
-
+          // Post-swap gentle musical HPF on Track A's fading mids/highs (never before swap!)
           if (this.settings.hpfSweep) {
             active.hpf.frequency.cancelScheduledValues(t0);
             active.hpf.frequency.setValueAtTime(20, t0);
-            active.hpf.frequency.setValueAtTime(20, swapTime);
-            active.hpf.frequency.exponentialRampToValueAtTime(1400, t0 + T);
+            active.hpf.frequency.setValueAtTime(20, swapStart);
+            active.hpf.frequency.exponentialRampToValueAtTime(950, t0 + T);
           }
 
-          this._emitTransitionStatus(`🎛 Bass-Swap (${syncText} • Swap in ${Math.round(swapSec)}s) → ${this.transitionNextLabel}${keyStr}`);
+          this._emitTransitionStatus(`🎛 Club Bass-Swap (${syncText} • Bass Drop in ${Math.round(swapSec)}s) → ${this.transitionNextLabel}${keyStr}`);
           if (this.settings.bassSwap) {
             this._extraTimers.push(
               setTimeout(() => {
                 if (!this.isTransitioning || sessionId !== this._syncSessionId) return;
-                this._emitTransitionStatus(`🔥 BASS-SWAP! (${syncText}) → ${this.transitionNextLabel}${keyStr}`);
+                this._emitTransitionStatus(`🔥 BASS DROP! (${syncText}) → ${this.transitionNextLabel}${keyStr}`);
               }, Math.max(100, Math.round(swapSec * 1000)))
             );
           }
