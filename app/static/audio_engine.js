@@ -227,6 +227,17 @@
       this.onTransitionStatus = null;    // (statusText) => void
       this.onTransitionFrame = null;     // (visualState | null) => void
       this.onPlaybackState = null;       // () => void
+      this.onRecordingState = null;      // (recState) => void
+
+      // Live Mix Studio Recorder (taps post-limiter, pre-volume so listening volume never affects mix level!)
+      this.recordDest = null;
+      this._mediaRecorder = null;
+      this._recChunks = [];
+      this._recTracks = [];
+      this._recStartPerf = 0;
+      this._recBytes = 0;
+      this._recMimeType = "";
+      this._recTimerId = null;
 
       this._preloadRequestedForIdx = -1;
       this._rafId = null;
@@ -1668,6 +1679,17 @@
           }
         }
 
+        // Log incoming track into live .cue sheet right on the Bar-1 Bass-Drop!
+        if (this.isRecording()) {
+          const incomingMeta = { ...(this.standbyMeta || {}), label: this.transitionNextLabel || "" };
+          this._extraTimers.push(
+            setTimeout(() => {
+              if (!this.isTransitioning || sessionId !== this._syncSessionId) return;
+              this.logRecordedTrack(incomingMeta);
+            }, Math.max(80, Math.round(swapSec * 1000)))
+          );
+        }
+
         // Complete handover smoothly 120ms after curves settle (zero end-click!)
         this.transitionEndTimer = setTimeout(() => {
           const finalRate = matchedRate * (1.0 + (this._pllTrim || 0.0));
@@ -1851,6 +1873,157 @@
       if (this.onActiveDeckChanged) {
         this.onActiveDeckChanged(promotedIdx, promotedMeta);
       }
+    }
+
+    isRecording() {
+      return Boolean(this._mediaRecorder && this._mediaRecorder.state === "recording");
+    }
+
+    getRecordingState() {
+      const recording = this.isRecording();
+      const elapsedSec = recording ? Math.max(0, (performance.now() - this._recStartPerf) / 1000) : 0;
+      return {
+        recording,
+        elapsedSec,
+        trackCount: this._recTracks.length,
+        tracks: this._recTracks.map((t) => ({ ...t })),
+        bytes: this._recBytes,
+        mimeType: this._recMimeType,
+      };
+    }
+
+    logRecordedTrack(trackInfo, overrideSec = null) {
+      if (!this.isRecording() || !trackInfo) return;
+      const fp = trackInfo.file_path || "";
+      const last = this._recTracks[this._recTracks.length - 1];
+      if (last && fp && last.file_path === fp) return;
+
+      let artist = (trackInfo.artist || "").trim();
+      let title = (trackInfo.title || "").trim();
+      const label = (trackInfo.label || "").trim();
+      if ((!artist || !title) && label.includes(" — ")) {
+        const parts = label.split(" — ");
+        if (!artist) artist = parts[0].trim();
+        if (!title) title = parts.slice(1).join(" — ").trim();
+      } else if ((!artist || !title) && label.includes(" - ")) {
+        const parts = label.split(" - ");
+        if (!artist) artist = parts[0].trim();
+        if (!title) title = parts.slice(1).join(" - ").trim();
+      }
+      if (!title) title = label || "Untitled Track";
+      if (!artist) artist = "Unknown Artist";
+
+      const elapsed =
+        overrideSec !== null && Number.isFinite(Number(overrideSec))
+          ? Math.max(0, Number(overrideSec))
+          : this._recTracks.length === 0
+            ? 0.0
+            : Math.max(0, (performance.now() - this._recStartPerf) / 1000);
+
+      this._recTracks.push({
+        file_path: fp,
+        artist,
+        title,
+        label: label || `${artist} — ${title}`,
+        bpm: trackInfo.bpm || null,
+        camelot_key: trackInfo.camelot_key || "",
+        start_sec: Math.round(elapsed * 100) / 100,
+      });
+      if (this.onRecordingState) this.onRecordingState(this.getRecordingState());
+    }
+
+    startRecording(initialTrack = null) {
+      if (this.isRecording()) return false;
+      if (typeof MediaRecorder === "undefined") {
+        throw new Error("Live Mix Recording requires a modern browser with MediaRecorder support.");
+      }
+      this.ensureContext();
+      if (!this.recordDest) {
+        this.recordDest = this.ctx.createMediaStreamDestination();
+        this.safetyClipper.connect(this.recordDest);
+      }
+
+      const preferredTypes = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+      ];
+      let chosenMime = "";
+      for (const mt of preferredTypes) {
+        if (MediaRecorder.isTypeSupported(mt)) {
+          chosenMime = mt;
+          break;
+        }
+      }
+
+      const recOpts = chosenMime
+        ? { mimeType: chosenMime, audioBitsPerSecond: 320000 }
+        : { audioBitsPerSecond: 320000 };
+
+      this._recChunks = [];
+      this._recTracks = [];
+      this._recBytes = 0;
+      this._recMimeType = chosenMime || "audio/webm";
+      this._recStartPerf = performance.now();
+
+      const mr = new MediaRecorder(this.recordDest.stream, recOpts);
+      mr.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          this._recChunks.push(ev.data);
+          this._recBytes += ev.data.size;
+        }
+      };
+      mr.start(2000);
+      this._mediaRecorder = mr;
+
+      if (initialTrack) {
+        this.logRecordedTrack(initialTrack, 0.0);
+      }
+
+      if (this._recTimerId) clearInterval(this._recTimerId);
+      this._recTimerId = setInterval(() => {
+        if (this.onRecordingState) this.onRecordingState(this.getRecordingState());
+      }, 1000);
+      if (this.onRecordingState) this.onRecordingState(this.getRecordingState());
+      return true;
+    }
+
+    stopRecording() {
+      return new Promise((resolve) => {
+        const mr = this._mediaRecorder;
+        if (this._recTimerId) {
+          clearInterval(this._recTimerId);
+          this._recTimerId = null;
+        }
+        if (!mr || mr.state === "inactive") {
+          this._mediaRecorder = null;
+          if (this.onRecordingState) this.onRecordingState(this.getRecordingState());
+          resolve(null);
+          return;
+        }
+
+        const durationSec = Math.max(0, (performance.now() - this._recStartPerf) / 1000);
+        const tracks = this._recTracks.map((t) => ({ ...t }));
+        const mimeType = mr.mimeType || this._recMimeType || "audio/webm";
+
+        mr.onstop = () => {
+          const blob = new Blob(this._recChunks, { type: mimeType });
+          const ext = mimeType.includes("mp4") ? "m4a" : "webm";
+          this._mediaRecorder = null;
+          this._recChunks = [];
+          this._recTracks = [];
+          this._recBytes = 0;
+          if (this.onRecordingState) this.onRecordingState(this.getRecordingState());
+          resolve({ blob, mimeType, ext, durationSec, tracks });
+        };
+        try {
+          mr.stop();
+        } catch (_) {
+          this._mediaRecorder = null;
+          if (this.onRecordingState) this.onRecordingState(this.getRecordingState());
+          resolve(null);
+        }
+      });
     }
 
     getTransitionVisualState() {

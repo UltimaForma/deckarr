@@ -410,6 +410,9 @@ async function _loadCurrentQueueTrack() {
       mix_out_sec: track.mix_out_sec ?? null,
       is_mixed_album: Boolean(track.is_mixed_album),
     });
+    if (window.CompilarrEngine.isRecording()) {
+      window.CompilarrEngine.logRecordedTrack(track);
+    }
   } else {
     audio.src = url;
     if (desiredStart > 0) {
@@ -1174,6 +1177,9 @@ function initWaveformPlayerEvents() {
     engine.onTransitionFrame = (vis) => {
       updateDualDeckTransitionUI(vis);
     };
+    engine.onRecordingState = (rec) => {
+      _updateRecordingButtonUI(rec);
+    };
     engine.onRequestNextMeta = async () => {
       let nextIdx = playerState.index + 1;
       if (nextIdx >= playerState.queue.length) {
@@ -1246,6 +1252,9 @@ function initWaveformPlayerEvents() {
       _syncMediaSessionMetadata(true);
       _updatePlayButton();
       updatePlayerQueueButton();
+      if (engine.isRecording() && tr) {
+        engine.logRecordedTrack(tr);
+      }
       if (playerState.dspDrawerOpen) renderDspDrawer();
       if (playerState.queueDrawerOpen) {
         playerState.djSuggestionsSeedKey = "";
@@ -1670,6 +1679,260 @@ function updatePlayerDspPills() {
     const eqActive = !bypassed && (s.eqGains.some((g) => Math.abs(g) >= 0.2) || s.crossfeed || s.replayGain !== "off");
     dspBtn.textContent = bypassed ? "Direct Bypass" : eqActive ? "EQ / DSP On" : "EQ / DSP";
     dspBtn.classList.toggle("active-mode", eqActive);
+  }
+}
+
+/* --- Live Mix Recording (🔴 Rec Mix + Automatic .cue Tracklist) --- */
+
+let _pendingRecordedMix = null;
+
+function _updateRecordingButtonUI(rec) {
+  const btn = document.getElementById("player-rec-btn");
+  if (!btn) return;
+  if (rec && rec.recording) {
+    btn.classList.add("is-recording");
+    const durStr = formatDurationSec(rec.elapsedSec || 0);
+    btn.innerHTML = `&#9209; ${durStr} &bull; ${rec.trackCount || 0}t`;
+    btn.title = `Recording live DJ mix (${durStr}, ${rec.trackCount || 0} track(s) logged) — Click to stop & save with .cue tracklist`;
+  } else {
+    btn.classList.remove("is-recording");
+    btn.innerHTML = `&#128308; Rec Mix`;
+    btn.title = "Record your live DJ mix as a continuous audio file + automatic .cue tracklist (post-limiter, independent of speaker volume)";
+  }
+}
+
+function _formatCueTimeClient(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const totalFrames = Math.round(s * 75);
+  const frames = totalFrames % 75;
+  const totalSecs = Math.floor(totalFrames / 75);
+  const secs = totalSecs % 60;
+  const mins = Math.floor(totalSecs / 60);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(mins)}:${pad(secs)}:${pad(frames)}`;
+}
+
+function _buildClientCueText(mixTitle, performer, audioFilename, tracks) {
+  const escCue = (v) => String(v || "").replace(/"/g, "'").replace(/[\r\n]+/g, " ").trim();
+  const ext = audioFilename.toLowerCase().endsWith(".mp3") ? "MP3" : "WAVE";
+  const year = new Date().getFullYear();
+  const lines = [
+    `REM GENRE "Electronic"`,
+    `REM DATE ${year}`,
+    `REM COMMENT "Recorded live with Deckarr Dual-Deck AI DJ"`,
+    `PERFORMER "${escCue(performer || "Deckarr Auto-DJ")}"`,
+    `TITLE "${escCue(mixTitle || "Deckarr Live Mix")}"`,
+    `FILE "${escCue(audioFilename)}" ${ext}`,
+  ];
+  const list = tracks && tracks.length ? tracks : [{ artist: performer || "Deckarr Auto-DJ", title: mixTitle || "Live Mix", start_sec: 0 }];
+  let lastSec = -1;
+  list.forEach((tr, i) => {
+    let ts = i === 0 ? 0 : Math.max(0, Number(tr.start_sec) || 0);
+    if (ts <= lastSec) ts = lastSec + 1;
+    lastSec = ts;
+    lines.push(`  TRACK ${String(i + 1).padStart(2, "0")} AUDIO`);
+    lines.push(`    TITLE "${escCue(tr.title || tr.label || `Track ${i + 1}`)}"`);
+    lines.push(`    PERFORMER "${escCue(tr.artist || "Unknown Artist")}"`);
+    lines.push(`    INDEX 01 ${_formatCueTimeClient(ts)}`);
+  });
+  return lines.join("\n") + "\n";
+}
+
+async function toggleMixRecording() {
+  const engine = window.CompilarrEngine;
+  if (!engine) return toast("Audio engine is not initialized.", "error");
+
+  if (engine.isRecording()) {
+    const rec = await engine.stopRecording();
+    if (!rec || !rec.blob || rec.blob.size === 0) {
+      toast("Recording stopped (no audio captured).", "info");
+      return;
+    }
+    _pendingRecordedMix = rec;
+    openSaveRecordedMixModal(rec);
+    return;
+  }
+
+  const audio = _getAudioEl();
+  const curTrack = playerState.queue[playerState.index] || null;
+  if (!audio || !audio.src) {
+    toast("Start playing a track or Auto DJ first, then click Rec Mix!", "info");
+    return;
+  }
+
+  try {
+    engine.startRecording(curTrack);
+    toast("🔴 Live Mix Recording started! Listening volume won't affect recording level.", "success");
+  } catch (err) {
+    toast(`Recording error: ${err.message}`, "error");
+  }
+}
+
+function openSaveRecordedMixModal(rec) {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const defaultTitle = `Deckarr Live Mix ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}-${pad(now.getMinutes())}`;
+  const tracks = rec.tracks || [];
+  const mb = (rec.blob.size / (1024 * 1024)).toFixed(1);
+
+  const trackRowsHtml = tracks.length
+    ? tracks
+        .map(
+          (t, i) => `
+          <div class="rec-track-row">
+            <span class="muted" style="min-width:22px;">${String(i + 1).padStart(2, "0")}.</span>
+            <span class="rec-ts">${formatDurationSec(i === 0 ? 0 : t.start_sec)}</span>
+            <span style="flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><strong>${esc(t.artist)}</strong> — ${esc(t.title)}</span>
+            <span class="muted" style="font-size:0.72rem;">${t.bpm ? `${Math.round(t.bpm)} BPM` : ""} ${esc(t.camelot_key || "")}</span>
+          </div>
+        `
+        )
+        .join("")
+    : `<div class="muted" style="padding:8px;">Single continuous recording (1 chapter at 00:00).</div>`;
+
+  const bodyHtml = `
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;">
+      <div>
+        <label style="display:block;font-size:0.78rem;color:var(--text-muted);margin-bottom:4px;">Mix Title</label>
+        <input type="text" id="rec-mix-title" value="${esc(defaultTitle)}" style="width:100%;" />
+      </div>
+      <div>
+        <label style="display:block;font-size:0.78rem;color:var(--text-muted);margin-bottom:4px;">DJ / Performer</label>
+        <input type="text" id="rec-mix-performer" value="Deckarr Auto-DJ" style="width:100%;" />
+      </div>
+    </div>
+
+    <div style="margin-bottom:12px;">
+      <label style="display:block;font-size:0.78rem;color:var(--text-muted);margin-bottom:4px;">Export Format (Server Studio Transcode)</label>
+      <select id="rec-mix-format" style="width:100%;">
+        <option value="mp3" selected>MP3 320 kbps + .cue (Best for Car USB &amp; Plexamp)</option>
+        <option value="flac">FLAC Lossless + .cue (Archival Master Quality)</option>
+        <option value="m4a">M4A AAC 256 kbps + .cue (Compact / Apple)</option>
+        <option value="wav">WAV 16-bit PCM + .cue (Uncompressed)</option>
+      </select>
+    </div>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+      <strong style="font-size:0.82rem;">Automatic .cue Tracklist (${tracks.length} track${tracks.length === 1 ? "" : "s"})</strong>
+      <button class="btn btn-sm" onclick="copyRecordedTracklist()">&#128203; Copy Tracklist</button>
+    </div>
+    <div class="rec-tracklist-box">${trackRowsHtml}</div>
+    <div id="rec-save-result" style="margin-top:12px;"></div>
+  `;
+
+  const footerHtml = `
+    <button class="btn" onclick="downloadRecordedMixLocally()" title="Instant browser download without waiting for server transcode">&#11015; Local Download (.${esc(rec.ext)} + .cue)</button>
+    <button class="btn btn-primary" id="rec-save-server-btn" onclick="saveRecordedMixToServer()">&#128190; Save to Server (Recorded Mixes + .cue)</button>
+  `;
+
+  openModal(
+    "🎙 Save Recorded DJ Mix",
+    `Captured ${formatDurationSec(rec.durationSec)} (${mb} MB raw stream) • Ready to export with .cue chapters`,
+    bodyHtml,
+    footerHtml
+  );
+}
+
+function copyRecordedTracklist() {
+  if (!_pendingRecordedMix) return;
+  const title = document.getElementById("rec-mix-title")?.value?.trim() || "Deckarr Live Mix";
+  const lines = [title, ""];
+  (_pendingRecordedMix.tracks || []).forEach((t, i) => {
+    lines.push(`${String(i + 1).padStart(2, "0")}. [${formatDurationSec(i === 0 ? 0 : t.start_sec)}] ${t.artist} — ${t.title}`);
+  });
+  navigator.clipboard?.writeText(lines.join("\n")).then(
+    () => toast("Tracklist copied to clipboard!", "success"),
+    () => toast("Could not access clipboard.", "error")
+  );
+}
+
+function _triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, 1500);
+}
+
+function downloadRecordedMixLocally() {
+  const rec = _pendingRecordedMix;
+  if (!rec || !rec.blob) return;
+  const title = (document.getElementById("rec-mix-title")?.value?.trim() || "Deckarr Live Mix").replace(/[<>:"/\\|?*]+/g, " ");
+  const performer = document.getElementById("rec-mix-performer")?.value?.trim() || "Deckarr Auto-DJ";
+  const audioFile = `${title}.${rec.ext || "webm"}`;
+  const cueText = _buildClientCueText(title, performer, audioFile, rec.tracks || []);
+
+  _triggerBlobDownload(rec.blob, audioFile);
+  setTimeout(() => {
+    _triggerBlobDownload(new Blob([cueText], { type: "text/plain;charset=utf-8" }), `${title}.cue`);
+  }, 350);
+  toast(`Downloaded ${audioFile} + ${title}.cue!`, "success");
+}
+
+async function saveRecordedMixToServer() {
+  const rec = _pendingRecordedMix;
+  if (!rec || !rec.blob) return;
+  const title = document.getElementById("rec-mix-title")?.value?.trim() || "Deckarr Live Mix";
+  const performer = document.getElementById("rec-mix-performer")?.value?.trim() || "Deckarr Auto-DJ";
+  const fmt = document.getElementById("rec-mix-format")?.value || "mp3";
+
+  const btn = document.getElementById("rec-save-server-btn");
+  const resultEl = document.getElementById("rec-save-result");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = `Uploading & Transcoding ${fmt.toUpperCase()}...`;
+  }
+  if (resultEl) {
+    resultEl.innerHTML = `<div class="muted" style="font-size:0.8rem;">Uploading mix to Deckarr server &amp; encoding studio ${esc(fmt.toUpperCase())} + .cue sheet...</div>`;
+  }
+
+  try {
+    const fd = new FormData();
+    fd.append("audio", rec.blob, `recording.${rec.ext || "webm"}`);
+    fd.append("title", title);
+    fd.append("performer", performer);
+    fd.append("format", fmt);
+    fd.append("tracks_json", JSON.stringify(rec.tracks || []));
+
+    const resp = await fetch("/api/audio/recordings/save", {
+      method: "POST",
+      body: fd,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.detail || `Server error (${resp.status})`);
+    }
+
+    const mb = (data.size_bytes / (1024 * 1024)).toFixed(1);
+    if (resultEl) {
+      resultEl.innerHTML = `
+        <div class="dsp-card" style="border-color:var(--success);">
+          <div style="font-weight:700;color:var(--success);margin-bottom:4px;">&#10003; Saved to Server (${esc(data.format)} • ${mb} MB • ${data.track_count} CUE chapters)</div>
+          <div class="muted" style="font-size:0.74rem;word-break:break-all;margin-bottom:8px;">${esc(data.folder)}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-sm btn-primary" onclick="closeModal(); playAudioPreview(${jsStr(data.audio_path)}, ${jsStr(data.title)}, ${jsStr(data.format)})">&#9654; Play Mix (with CUE Chapters)</button>
+            <a class="btn btn-sm" href="${esc(data.download_audio_url)}" download>&#11015; Download ${esc(data.format)}</a>
+            <a class="btn btn-sm" href="${esc(data.download_cue_url)}" download>&#11015; Download .cue</a>
+          </div>
+        </div>
+      `;
+    }
+    toast(`💾 Saved "${data.title}" (${data.format} + .cue) to Recorded Mixes!`, "success");
+    if (btn) btn.textContent = "✓ Saved to Server";
+  } catch (err) {
+    if (resultEl) {
+      resultEl.innerHTML = `<div style="color:var(--danger);font-size:0.8rem;">Server save failed: ${esc(err.message)} — you can still use Local Download below!</div>`;
+    }
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "💾 Retry Save to Server";
+    }
+    toast(`Save error: ${err.message}`, "error");
   }
 }
 

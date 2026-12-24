@@ -1,14 +1,19 @@
 """Loose Tracks duplicate inspector, bulk delete, release curation, library scan, and local media preview."""
 
 import asyncio
+import json
 import logging
 import math
 import random
 import re
+import shutil
+import subprocess
+import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -1327,3 +1332,276 @@ async def grab_loose_track_endpoint(
         return {"ok": True, "download_id": dl.id, "title": dl.title}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- Live Mix Recording (Studio Transcode + Automatic .cue Tracklist) ---
+
+
+def _sanitize_mix_filename(raw: str) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", (raw or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    return cleaned[:120] or f"Deckarr Live Mix {datetime.now(timezone.utc).strftime('%Y-%m-%d %H-%M')}"
+
+
+def _format_cue_timestamp(sec: float) -> str:
+    """Format seconds as standard CUE sheet MM:SS:FF (75 CD frames per second)."""
+    s = max(0.0, float(sec or 0.0))
+    total_frames = int(round(s * 75.0))
+    frames = total_frames % 75
+    total_secs = total_frames // 75
+    secs = total_secs % 60
+    mins = total_secs // 60
+    return f"{mins:02d}:{secs:02d}:{frames:02d}"
+
+
+def _cue_escape(text: str) -> str:
+    return (text or "").replace('"', "'").replace("\r", " ").replace("\n", " ").strip()
+
+
+def build_cue_sheet_text(
+    mix_title: str,
+    performer: str,
+    audio_filename: str,
+    tracks: list[dict[str, Any]],
+) -> str:
+    """Build a standards-compliant .cue sheet for Plexamp, foobar2000, and car audio players."""
+    ext = Path(audio_filename).suffix.lower()
+    file_type = "MP3" if ext == ".mp3" else "WAVE"
+    year_str = datetime.now(timezone.utc).strftime("%Y")
+
+    lines = [
+        'REM GENRE "Electronic"',
+        f"REM DATE {year_str}",
+        'REM COMMENT "Recorded live with Deckarr Dual-Deck AI DJ"',
+        f'PERFORMER "{_cue_escape(performer or "Deckarr Auto-DJ")}"',
+        f'TITLE "{_cue_escape(mix_title or "Deckarr Live Mix")}"',
+        f'FILE "{_cue_escape(audio_filename)}" {file_type}',
+    ]
+
+    valid_tracks = [t for t in (tracks or []) if isinstance(t, dict)]
+    if not valid_tracks:
+        valid_tracks = [{"artist": performer or "Deckarr Auto-DJ", "title": mix_title or "Live Mix", "start_sec": 0.0}]
+
+    # Ensure monotonic timestamps and Track 01 anchored at 00:00:00
+    last_sec = -1.0
+    for idx, tr in enumerate(valid_tracks, start=1):
+        raw_sec = 0.0 if idx == 1 else max(0.0, float(tr.get("start_sec") or 0.0))
+        if raw_sec <= last_sec:
+            raw_sec = last_sec + 1.0
+        last_sec = raw_sec
+        artist = _cue_escape(str(tr.get("artist") or "Unknown Artist"))
+        title = _cue_escape(str(tr.get("title") or tr.get("label") or f"Track {idx:02d}"))
+        lines.append(f"  TRACK {idx:02d} AUDIO")
+        lines.append(f'    TITLE "{title}"')
+        lines.append(f'    PERFORMER "{artist}"')
+        lines.append(f"    INDEX 01 {_format_cue_timestamp(raw_sec)}")
+
+    return "\n".join(lines) + "\n"
+
+
+def _get_recorded_mixes_dir(db: Session) -> Path:
+    from app.config import config as app_config
+    from app.services.settings_store import get_setting
+
+    music_root = Path(get_setting(db, "music_dir", str(app_config.music_dir)) or str(app_config.music_dir))
+    target = music_root / "Recorded Mixes"
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        return target.resolve()
+    except OSError:
+        fallback = Path(app_config.config_dir) / "recorded_mixes"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback.resolve()
+
+
+@router.post("/audio/recordings/save")
+async def save_recorded_mix(
+    audio: UploadFile = File(...),
+    title: str = Form("Deckarr Live Mix"),
+    performer: str = Form("Deckarr Auto-DJ"),
+    format: str = Form("mp3"),
+    tracks_json: str = Form("[]"),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Receive a live-recorded DJ mix blob from the Web UI, transcode cleanly via FFmpeg into
+    MP3 320 kbps / FLAC Lossless / M4A 256 kbps / WAV, embed tags, and write the matching
+    .cue sheet & readable .txt tracklist into <Music Dir>/Recorded Mixes/.
+    """
+    from app.models import HistoryEvent
+
+    fmt = (format or "mp3").strip().lower()
+    if fmt not in {"mp3", "flac", "m4a", "wav"}:
+        fmt = "mp3"
+
+    try:
+        tracks = json.loads(tracks_json or "[]")
+        if not isinstance(tracks, list):
+            tracks = []
+    except Exception:
+        tracks = []
+
+    safe_title = _sanitize_mix_filename(title)
+    safe_performer = (performer or "Deckarr Auto-DJ").strip()[:120]
+    rec_root = _get_recorded_mixes_dir(db)
+
+    # Ensure unique subfolder so repeated mixes never overwrite an existing recording
+    mix_dir = rec_root / safe_title
+    suffix_n = 2
+    while mix_dir.exists():
+        mix_dir = rec_root / f"{safe_title} ({suffix_n})"
+        suffix_n += 1
+    mix_dir.mkdir(parents=True, exist_ok=True)
+
+    final_base = mix_dir.name
+    audio_filename = f"{final_base}.{fmt}"
+    cue_filename = f"{final_base}.cue"
+    txt_filename = f"{final_base} - Tracklist.txt"
+    out_audio_path = mix_dir / audio_filename
+    out_cue_path = mix_dir / cue_filename
+    out_txt_path = mix_dir / txt_filename
+
+    # Stream upload to /tmp first (safe for non-root Docker containers & large 1-hour mixes)
+    tmp_in = Path(tempfile.mkstemp(prefix="deckarr_rec_", suffix=".webm", dir=tempfile.gettempdir())[1])
+    try:
+        with tmp_in.open("wb") as fh:
+            while True:
+                chunk = await audio.read(1024 * 1024)
+                if not chunk:
+                    break
+                fh.write(chunk)
+
+        if not shutil.which("ffmpeg"):
+            raise HTTPException(status_code=500, detail="FFmpeg is not installed on the server.")
+
+        year_str = datetime.now(timezone.utc).strftime("%Y")
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-v", "error",
+            "-i", str(tmp_in),
+            "-vn",
+            "-ar", "44100",
+            "-ac", "2",
+            "-metadata", f"title={safe_title}",
+            "-metadata", f"artist={safe_performer}",
+            "-metadata", f"album={safe_title}",
+            "-metadata", "genre=Electronic",
+            "-metadata", f"date={year_str}",
+        ]
+        if fmt == "mp3":
+            cmd += ["-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3"]
+        elif fmt == "flac":
+            cmd += ["-c:a", "flac", "-compression_level", "5"]
+        elif fmt == "m4a":
+            cmd += ["-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"]
+        else:
+            cmd += ["-c:a", "pcm_s16le"]
+        cmd.append(str(out_audio_path))
+
+        proc = await asyncio.to_thread(
+            subprocess.run,
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=900,
+        )
+        if proc.returncode != 0 or not out_audio_path.exists():
+            err_msg = (proc.stderr or b"").decode("utf-8", errors="ignore").strip()
+            raise HTTPException(status_code=500, detail=f"FFmpeg transcode failed: {err_msg or 'unknown error'}")
+    finally:
+        try:
+            tmp_in.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    cue_text = build_cue_sheet_text(safe_title, safe_performer, audio_filename, tracks)
+    out_cue_path.write_text(cue_text, encoding="utf-8", newline="\n")
+
+    txt_lines = [f"{safe_title} — {safe_performer}", "=" * 48, ""]
+    for idx, tr in enumerate(tracks or [], start=1):
+        ts = _format_cue_timestamp(0.0 if idx == 1 else float(tr.get("start_sec") or 0.0))[:5]
+        art = str(tr.get("artist") or "Unknown Artist").strip()
+        ttl = str(tr.get("title") or tr.get("label") or f"Track {idx:02d}").strip()
+        txt_lines.append(f"{idx:02d}. [{ts}] {art} — {ttl}")
+    out_txt_path.write_text("\n".join(txt_lines) + "\n", encoding="utf-8", newline="\n")
+
+    size_bytes = out_audio_path.stat().st_size
+    db.add(
+        HistoryEvent(
+            event_type="imported",
+            title=f"Recorded DJ Mix: {safe_title}",
+            details=f"Saved {audio_filename} ({round(size_bytes / (1024 * 1024), 1)} MB) + .cue ({len(tracks)} track(s)) to {mix_dir}",
+        )
+    )
+    db.commit()
+
+    from urllib.parse import quote
+
+    return {
+        "ok": True,
+        "title": safe_title,
+        "performer": safe_performer,
+        "format": fmt.upper(),
+        "folder": str(mix_dir),
+        "audio_path": str(out_audio_path),
+        "cue_path": str(out_cue_path),
+        "audio_filename": audio_filename,
+        "cue_filename": cue_filename,
+        "size_bytes": size_bytes,
+        "track_count": len(tracks),
+        "cue_text": cue_text,
+        "download_audio_url": f"/api/audio/recordings/download?path={quote(str(out_audio_path), safe='')}",
+        "download_cue_url": f"/api/audio/recordings/download?path={quote(str(out_cue_path), safe='')}",
+    }
+
+
+@router.get("/audio/recordings")
+def list_recorded_mixes(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """List previously saved mixes inside <Music Dir>/Recorded Mixes."""
+    from urllib.parse import quote
+
+    rec_root = _get_recorded_mixes_dir(db)
+    items: list[dict[str, Any]] = []
+    if rec_root.exists():
+        for entry in sorted(rec_root.iterdir(), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True):
+            if not entry.is_dir():
+                continue
+            audio_file = next(
+                (f for f in sorted(entry.iterdir()) if f.is_file() and f.suffix.lower() in AUDIO_EXTENSIONS),
+                None,
+            )
+            if not audio_file:
+                continue
+            cue_file = audio_file.with_suffix(".cue")
+            st = audio_file.stat()
+            items.append({
+                "title": entry.name,
+                "audio_path": str(audio_file),
+                "audio_filename": audio_file.name,
+                "format": audio_file.suffix.lstrip(".").upper(),
+                "size_bytes": st.st_size,
+                "created_ts": st.st_mtime,
+                "has_cue": cue_file.exists(),
+                "cue_path": str(cue_file) if cue_file.exists() else "",
+                "download_audio_url": f"/api/audio/recordings/download?path={quote(str(audio_file), safe='')}",
+                "download_cue_url": f"/api/audio/recordings/download?path={quote(str(cue_file), safe='')}" if cue_file.exists() else "",
+            })
+    return {"folder": str(rec_root), "recordings": items}
+
+
+@router.get("/audio/recordings/download")
+def download_recorded_mix_file(
+    path: str = Query(..., description="Absolute path inside Recorded Mixes folder"),
+    db: Session = Depends(get_db),
+):
+    """Download a saved mix audio file or .cue sheet directly."""
+    rec_root = _get_recorded_mixes_dir(db)
+    target = Path(path).resolve()
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Recorded file not found")
+    if rec_root not in target.parents:
+        raise HTTPException(status_code=403, detail="Access denied outside Recorded Mixes folder")
+    if target.suffix.lower() not in (AUDIO_EXTENSIONS | {".cue", ".txt"}):
+        raise HTTPException(status_code=400, detail="Unsupported file type")
+    return FileResponse(str(target), filename=target.name)

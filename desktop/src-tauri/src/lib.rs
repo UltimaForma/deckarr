@@ -13,7 +13,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::audio::engine::{EngineNotification, NativeAudioEngine};
 use crate::audio::wasapi_out::list_output_devices;
-use crate::audio::{AudioDeviceInfo, AudioSettings, EngineStateSnapshot, OutputStatus, TrackMeta};
+use crate::audio::{
+    AudioDeviceInfo, AudioSettings, EngineStateSnapshot, OutputStatus, RecordingSummary, TrackMeta,
+};
 use crate::media::WindowsMediaBridge;
 
 struct AppState {
@@ -159,6 +161,23 @@ fn stop_all(state: State<'_, AppState>) {
 #[tauri::command]
 fn trigger_mix_now(state: State<'_, AppState>) {
     state.engine.trigger_mix_now();
+}
+
+#[tauri::command]
+fn start_mix_recording(
+    state: State<'_, AppState>,
+    title: Option<String>,
+    performer: Option<String>,
+) -> Result<String, String> {
+    state.engine.start_recording(
+        title.unwrap_or_default(),
+        performer.unwrap_or_else(|| "Deckarr Auto-DJ".to_string()),
+    )
+}
+
+#[tauri::command]
+fn stop_mix_recording(state: State<'_, AppState>) -> Result<RecordingSummary, String> {
+    state.engine.stop_recording()
 }
 
 #[tauri::command]
@@ -361,6 +380,8 @@ pub fn run() {
             seek_active,
             stop_all,
             trigger_mix_now,
+            start_mix_recording,
+            stop_mix_recording,
             get_engine_state,
             update_media_controls
         ])

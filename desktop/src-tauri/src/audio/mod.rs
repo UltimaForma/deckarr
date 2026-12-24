@@ -154,6 +154,17 @@ pub struct TransitionTelemetry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordingSummary {
+    pub title: String,
+    pub folder: String,
+    pub wav_path: String,
+    pub cue_path: String,
+    pub duration_sec: f64,
+    pub track_count: usize,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineStateSnapshot {
     pub playing: bool,
     pub loading: bool,
@@ -167,6 +178,9 @@ pub struct EngineStateSnapshot {
     pub is_transitioning: bool,
     pub transition_status: String,
     pub transition_telemetry: Option<TransitionTelemetry>,
+    pub recording: bool,
+    pub recording_sec: f64,
+    pub recording_tracks: usize,
     pub peak_l_db: f32,
     pub peak_r_db: f32,
     pub limiter_gr_db: f32,

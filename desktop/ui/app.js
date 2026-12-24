@@ -1334,6 +1334,17 @@
       grEl.style.color = "var(--success)";
     }
 
+    const recBtn = document.getElementById("btn-rec-mix");
+    if (recBtn) {
+      if (snap.recording) {
+        recBtn.classList.add("is-recording");
+        recBtn.innerHTML = `&#9209; ${formatTime(snap.recording_sec)} &bull; ${snap.recording_tracks || 0}t`;
+      } else if (recBtn.classList.contains("is-recording")) {
+        recBtn.classList.remove("is-recording");
+        recBtn.innerHTML = `&#128308; Rec Mix`;
+      }
+    }
+
     // Periodic Windows SMTC position sync (1x/sec while playing)
     const now = Date.now();
     if (snap.playing && now - appState.lastMediaPush > 1500) {
@@ -2373,6 +2384,32 @@
       if (invoke) await invoke("trigger_mix_now");
       toast("🎛 Sample-accurate DJ overgang gestart!", "info");
     };
+    const recBtn = document.getElementById("btn-rec-mix");
+    if (recBtn) {
+      recBtn.onclick = async () => {
+        if (!invoke) return;
+        const isRec = Boolean(appState.engineSnap && appState.engineSnap.recording);
+        if (isRec) {
+          try {
+            const sum = await invoke("stop_mix_recording");
+            const mb = (sum.size_bytes / (1024 * 1024)).toFixed(1);
+            toast(`💾 Mix opgeslagen (${mb} MB WAV + .cue, ${sum.track_count} tracks) in ${sum.folder}`, "success");
+          } catch (err) {
+            toast(`Opname stoppen mislukt: ${err}`, "error");
+          }
+          return;
+        }
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, "0");
+        const title = `Deckarr Live Mix ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}-${pad(now.getMinutes())}`;
+        try {
+          await invoke("start_mix_recording", { title, performer: "Deckarr Auto-DJ" });
+          toast("🔴 Lossless WAV + .cue opname gestart (onafhankelijk van speaker-volume)!", "success");
+        } catch (err) {
+          toast(`Opname starten mislukt: ${err}`, "error");
+        }
+      };
+    }
 
     const volSlider = document.getElementById("vol-slider");
     const muteBtn = document.getElementById("btn-mute");

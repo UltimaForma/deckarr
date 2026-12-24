@@ -1,14 +1,19 @@
 use std::f64::consts::FRAC_PI_2;
+use std::fs::{self, File};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use crossbeam_channel::{bounded, Sender};
 use parking_lot::Mutex;
 
 use super::decoder::{fetch_and_decode, DecodedTrack};
 use super::dsp::{db_to_linear, linear_to_db, DeckStripDsp, MasterDsp};
 use super::wasapi_out::{spawn_wasapi_stream, WasapiStreamHandle};
-use super::{AudioSettings, EngineStateSnapshot, OutputStatus, TrackMeta};
+use super::{AudioSettings, EngineStateSnapshot, OutputStatus, RecordingSummary, TrackMeta};
 
 #[derive(Debug, Clone)]
 pub enum EngineNotification {
@@ -329,6 +334,268 @@ struct SharedState {
     last_error: Option<String>,
     pending_reopen_rate: Option<u32>,
     notify_cb: Option<Arc<dyn Fn(EngineNotification) + Send + Sync>>,
+    recorder: Option<MixRecorder>,
+}
+
+#[derive(Debug, Clone)]
+struct RecordedCueTrack {
+    file_path: String,
+    artist: String,
+    title: String,
+    start_sec: f64,
+}
+
+struct MixRecorder {
+    title: String,
+    performer: String,
+    folder: PathBuf,
+    wav_path: PathBuf,
+    cue_path: PathBuf,
+    txt_path: PathBuf,
+    sample_rate: u32,
+    recorded_frames: u64,
+    tracks: Vec<RecordedCueTrack>,
+    tx: Option<Sender<Vec<i16>>>,
+    writer_handle: Option<thread::JoinHandle<Result<u64, String>>>,
+}
+
+impl MixRecorder {
+    fn sanitize_name(raw: &str) -> String {
+        let cleaned: String = raw
+            .chars()
+            .map(|c| match c {
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => ' ',
+                c if c.is_control() => ' ',
+                _ => c,
+            })
+            .collect();
+        let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        let trimmed = collapsed.trim_matches([' ', '.']).to_string();
+        if trimmed.is_empty() {
+            let secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("Deckarr Live Mix {}", secs)
+        } else {
+            trimmed.chars().take(100).collect()
+        }
+    }
+
+    fn format_cue_ts(sec: f64) -> String {
+        let s = sec.max(0.0);
+        let total_frames = (s * 75.0).round() as u64;
+        let frames = total_frames % 75;
+        let total_secs = total_frames / 75;
+        let secs = total_secs % 60;
+        let mins = total_secs / 60;
+        format!("{:02}:{:02}:{:02}", mins, secs, frames)
+    }
+
+    fn cue_escape(text: &str) -> String {
+        text.replace('"', "'").replace(['\r', '\n'], " ").trim().to_string()
+    }
+
+    fn start(title: String, performer: String, sample_rate: u32) -> Result<Self, String> {
+        let base_dir = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .map(|home| {
+                let music = home.join("Music");
+                if music.exists() {
+                    music.join("Deckarr Mixes")
+                } else {
+                    home.join("Downloads").join("Deckarr Mixes")
+                }
+            })
+            .unwrap_or_else(|| std::env::temp_dir().join("Deckarr Mixes"));
+
+        fs::create_dir_all(&base_dir).map_err(|e| format!("Kan map niet aanmaken: {e}"))?;
+
+        let safe_title = Self::sanitize_name(&title);
+        let mut folder = base_dir.join(&safe_title);
+        let mut suffix = 2u32;
+        while folder.exists() {
+            folder = base_dir.join(format!("{} ({})", safe_title, suffix));
+            suffix += 1;
+        }
+        fs::create_dir_all(&folder).map_err(|e| format!("Kan mix-map niet aanmaken: {e}"))?;
+
+        let base_name = folder
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Deckarr Live Mix")
+            .to_string();
+        let wav_path = folder.join(format!("{}.wav", base_name));
+        let cue_path = folder.join(format!("{}.cue", base_name));
+        let txt_path = folder.join(format!("{} - Tracklist.txt", base_name));
+
+        let wav_file = File::create(&wav_path).map_err(|e| format!("Kan WAV niet aanmaken: {e}"))?;
+        let sr = sample_rate.max(8_000);
+        let (tx, rx) = bounded::<Vec<i16>>(160);
+
+        let handle = thread::spawn(move || -> Result<u64, String> {
+            let mut w = BufWriter::with_capacity(65_536, wav_file);
+            // Placeholder 44-byte RIFF PCM16 Stereo WAV header
+            let byte_rate = sr * 2 * 2;
+            let mut hdr = [0u8; 44];
+            hdr[0..4].copy_from_slice(b"RIFF");
+            hdr[8..12].copy_from_slice(b"WAVE");
+            hdr[12..16].copy_from_slice(b"fmt ");
+            hdr[16..20].copy_from_slice(&16u32.to_le_bytes());
+            hdr[20..22].copy_from_slice(&1u16.to_le_bytes()); // PCM
+            hdr[22..24].copy_from_slice(&2u16.to_le_bytes()); // Stereo
+            hdr[24..28].copy_from_slice(&sr.to_le_bytes());
+            hdr[28..32].copy_from_slice(&byte_rate.to_le_bytes());
+            hdr[32..34].copy_from_slice(&4u16.to_le_bytes()); // block align
+            hdr[34..36].copy_from_slice(&16u16.to_le_bytes()); // 16-bit
+            hdr[36..40].copy_from_slice(b"data");
+            w.write_all(&hdr).map_err(|e| format!("WAV header fout: {e}"))?;
+
+            let mut data_bytes: u64 = 0;
+            let mut byte_buf: Vec<u8> = Vec::with_capacity(8192);
+            while let Ok(samples) = rx.recv() {
+                byte_buf.clear();
+                byte_buf.reserve(samples.len() * 2);
+                for s in samples {
+                    byte_buf.extend_from_slice(&s.to_le_bytes());
+                }
+                w.write_all(&byte_buf).map_err(|e| format!("WAV schrijf-fout: {e}"))?;
+                data_bytes += byte_buf.len() as u64;
+            }
+            w.flush().map_err(|e| format!("WAV flush fout: {e}"))?;
+            let mut file = w.into_inner().map_err(|e| format!("WAV close fout: {e}"))?;
+            let data_u32 = data_bytes.min(u32::MAX as u64 - 36) as u32;
+            let riff_u32 = data_u32.saturating_add(36);
+            file.seek(SeekFrom::Start(4)).map_err(|e| e.to_string())?;
+            file.write_all(&riff_u32.to_le_bytes()).map_err(|e| e.to_string())?;
+            file.seek(SeekFrom::Start(40)).map_err(|e| e.to_string())?;
+            file.write_all(&data_u32.to_le_bytes()).map_err(|e| e.to_string())?;
+            file.flush().map_err(|e| e.to_string())?;
+            Ok(data_bytes + 44)
+        });
+
+        Ok(Self {
+            title: safe_title,
+            performer: if performer.trim().is_empty() {
+                "Deckarr Auto-DJ".to_string()
+            } else {
+                performer.trim().to_string()
+            },
+            folder,
+            wav_path,
+            cue_path,
+            txt_path,
+            sample_rate: sr,
+            recorded_frames: 0,
+            tracks: Vec::new(),
+            tx: Some(tx),
+            writer_handle: Some(handle),
+        })
+    }
+
+    fn log_track(&mut self, meta: &TrackMeta) {
+        if let Some(last) = self.tracks.last() {
+            if !meta.file_path.is_empty() && last.file_path == meta.file_path {
+                return;
+            }
+        }
+        let mut artist = meta.artist.trim().to_string();
+        let mut title = meta.title.trim().to_string();
+        if (artist.is_empty() || title.is_empty()) && meta.label.contains(" — ") {
+            let mut parts = meta.label.splitn(2, " — ");
+            let a = parts.next().unwrap_or("").trim();
+            let t = parts.next().unwrap_or("").trim();
+            if artist.is_empty() {
+                artist = a.to_string();
+            }
+            if title.is_empty() {
+                title = t.to_string();
+            }
+        }
+        if title.is_empty() {
+            title = if meta.label.is_empty() {
+                format!("Track {:02}", self.tracks.len() + 1)
+            } else {
+                meta.label.clone()
+            };
+        }
+        if artist.is_empty() {
+            artist = "Unknown Artist".to_string();
+        }
+        let start_sec = if self.tracks.is_empty() {
+            0.0
+        } else {
+            self.recorded_frames as f64 / (self.sample_rate.max(8_000) as f64)
+        };
+        self.tracks.push(RecordedCueTrack {
+            file_path: meta.file_path.clone(),
+            artist,
+            title,
+            start_sec,
+        });
+    }
+
+    fn finish(mut self) -> Result<RecordingSummary, String> {
+        self.tx.take();
+        let size_bytes = match self.writer_handle.take() {
+            Some(h) => h.join().map_err(|_| "Recorder thread panicked".to_string())??,
+            None => 0,
+        };
+        let duration_sec = self.recorded_frames as f64 / (self.sample_rate.max(8_000) as f64);
+        let wav_name = self
+            .wav_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("mix.wav")
+            .to_string();
+
+        let mut cue_lines = vec![
+            r#"REM GENRE "Electronic""#.to_string(),
+            r#"REM COMMENT "Recorded live with Deckarr Desktop Player""#.to_string(),
+            format!(r#"PERFORMER "{}""#, Self::cue_escape(&self.performer)),
+            format!(r#"TITLE "{}""#, Self::cue_escape(&self.title)),
+            format!(r#"FILE "{}" WAVE"#, Self::cue_escape(&wav_name)),
+        ];
+        let mut txt_lines = vec![
+            format!("{} — {}", self.title, self.performer),
+            "================================================".to_string(),
+            String::new(),
+        ];
+
+        let mut last_sec = -1.0_f64;
+        if self.tracks.is_empty() {
+            cue_lines.push("  TRACK 01 AUDIO".to_string());
+            cue_lines.push(format!(r#"    TITLE "{}""#, Self::cue_escape(&self.title)));
+            cue_lines.push(format!(r#"    PERFORMER "{}""#, Self::cue_escape(&self.performer)));
+            cue_lines.push("    INDEX 01 00:00:00".to_string());
+        } else {
+            for (i, tr) in self.tracks.iter().enumerate() {
+                let mut ts = if i == 0 { 0.0 } else { tr.start_sec.max(0.0) };
+                if ts <= last_sec {
+                    ts = last_sec + 1.0;
+                }
+                last_sec = ts;
+                let ts_str = Self::format_cue_ts(ts);
+                cue_lines.push(format!("  TRACK {:02} AUDIO", i + 1));
+                cue_lines.push(format!(r#"    TITLE "{}""#, Self::cue_escape(&tr.title)));
+                cue_lines.push(format!(r#"    PERFORMER "{}""#, Self::cue_escape(&tr.artist)));
+                cue_lines.push(format!("    INDEX 01 {}", ts_str));
+                txt_lines.push(format!("{:02}. [{}] {} — {}", i + 1, &ts_str[..5], tr.artist, tr.title));
+            }
+        }
+        let _ = fs::write(&self.cue_path, cue_lines.join("\n") + "\n");
+        let _ = fs::write(&self.txt_path, txt_lines.join("\n") + "\n");
+
+        Ok(RecordingSummary {
+            title: self.title,
+            folder: self.folder.to_string_lossy().to_string(),
+            wav_path: self.wav_path.to_string_lossy().to_string(),
+            cue_path: self.cue_path.to_string_lossy().to_string(),
+            duration_sec,
+            track_count: self.tracks.len().max(1),
+            size_bytes,
+        })
+    }
 }
 
 impl SharedState {
@@ -358,6 +625,7 @@ impl SharedState {
             last_error: None,
             pending_reopen_rate: None,
             notify_cb: None,
+            recorder: None,
         }
     }
 
@@ -1027,6 +1295,9 @@ impl SharedState {
 
                 if tr.bass_swap && !tr.swap_announced && tr.elapsed_sec >= tr.swap_sec {
                     tr.swap_announced = true;
+                    if let (Some(rec), Some(meta_b)) = (self.recorder.as_mut(), self.decks[b_idx].meta.as_ref()) {
+                        rec.log_track(meta_b);
+                    }
                     let msg = format!("🔥 BASS DROP! ({}) → {}", tr.sync_label, tr.next_label);
                     self.transition_status = msg.clone();
                     self.emit(EngineNotification::TransitionStatus { message: msg });
@@ -1084,6 +1355,9 @@ impl SharedState {
             self.dsp.echo.feedback = 0.0;
 
             if let Some(meta) = self.decks[b_idx].meta.clone() {
+                if let Some(rec) = self.recorder.as_mut() {
+                    rec.log_track(&meta);
+                }
                 let q_idx = meta.queue_index;
                 self.emit(EngineNotification::ActiveDeckChanged {
                     queue_index: q_idx,
@@ -1187,6 +1461,11 @@ impl SharedState {
         let mut block_peak_l = 0.0_f64;
         let mut block_peak_r = 0.0_f64;
         let mut ended_queue_idx: Option<i32> = None;
+        let mut rec_pcm: Option<Vec<i16>> = if self.recorder.is_some() {
+            Some(Vec::with_capacity(out_frames.len() * 2))
+        } else {
+            None
+        };
 
         for frame in out_frames.iter_mut() {
             if self.transition.is_some() {
@@ -1302,6 +1581,10 @@ impl SharedState {
             }
 
             let (proc_l, proc_r) = self.dsp.process(sum_l, sum_r, bypass_dsp);
+            if let Some(buf) = rec_pcm.as_mut() {
+                buf.push((proc_l.clamp(-1.0, 1.0) * 32767.0).round() as i16);
+                buf.push((proc_r.clamp(-1.0, 1.0) * 32767.0).round() as i16);
+            }
             let final_l = proc_l * vol;
             let final_r = proc_r * vol;
 
@@ -1309,6 +1592,13 @@ impl SharedState {
             block_peak_r = block_peak_r.max(final_r.abs());
 
             *frame = (final_l, final_r);
+        }
+
+        if let (Some(buf), Some(rec)) = (rec_pcm, self.recorder.as_mut()) {
+            rec.recorded_frames += out_frames.len() as u64;
+            if let Some(tx) = &rec.tx {
+                let _ = tx.try_send(buf);
+            }
         }
 
         // Smooth decay peak meters for UI
@@ -1435,6 +1725,9 @@ impl NativeAudioEngine {
                         _ => meta,
                     };
                     st.decks[a].track = Some(Arc::clone(&decoded));
+                    if let Some(rec) = st.recorder.as_mut() {
+                        rec.log_track(&final_meta);
+                    }
                     st.decks[a].meta = Some(final_meta);
                     st.decks[a].frame_pos = (start_sec.max(0.0) * (sr as f64))
                         .min((decoded.total_frames.saturating_sub(1)) as f64);
@@ -1628,6 +1921,32 @@ impl NativeAudioEngine {
         st.mix_now_requested = true;
     }
 
+    pub fn start_recording(&self, title: String, performer: String) -> Result<String, String> {
+        let out_sr = self.output_status.lock().sample_rate.max(44_100);
+        let mut st = self.state.lock();
+        if st.recorder.is_some() {
+            return Err("Opname loopt al.".to_string());
+        }
+        let mut rec = MixRecorder::start(title, performer, out_sr)?;
+        let a_idx = st.active_idx;
+        if let Some(meta) = st.decks[a_idx].meta.as_ref() {
+            rec.log_track(meta);
+        }
+        let wav_path = rec.wav_path.to_string_lossy().to_string();
+        st.recorder = Some(rec);
+        Ok(wav_path)
+    }
+
+    pub fn stop_recording(&self) -> Result<RecordingSummary, String> {
+        let rec = self
+            .state
+            .lock()
+            .recorder
+            .take()
+            .ok_or_else(|| "Geen actieve opname.".to_string())?;
+        rec.finish()
+    }
+
     pub fn update_settings(&self, new_settings: AudioSettings) -> Result<OutputStatus, String> {
         let (device_changed, exclusive_changed, active_sr) = {
             let mut st = self.state.lock();
@@ -1710,6 +2029,15 @@ impl NativeAudioEngine {
             })
         });
 
+        let (recording, recording_sec, recording_tracks) = match &st.recorder {
+            Some(rec) => (
+                true,
+                rec.recorded_frames as f64 / (rec.sample_rate.max(8_000) as f64),
+                rec.tracks.len(),
+            ),
+            None => (false, 0.0, 0),
+        };
+
         EngineStateSnapshot {
             playing: active.playing,
             loading: st.loading,
@@ -1723,6 +2051,9 @@ impl NativeAudioEngine {
             is_transitioning: st.transition.is_some(),
             transition_status: st.transition_status.clone(),
             transition_telemetry,
+            recording,
+            recording_sec,
+            recording_tracks,
             peak_l_db: linear_to_db(st.peak_l),
             peak_r_db: linear_to_db(st.peak_r),
             limiter_gr_db: st.dsp.limiter.last_gr_db,

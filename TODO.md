@@ -2,15 +2,19 @@
 
 ## Upcoming Features (To-Do)
 
-### 🎧 Live DJ & Mixing Experience
-- [ ] **Live Mix Recording (`🔴 Rec Mix` + `.cue` Tracklist):** Record an Auto-DJ session as a continuous mix with automatic `.cue` timestamps for playback in the car or Plexamp.
-
 ### 🎵 Library, Export & Controls
 - [ ] **Smart Crates:** Saved smart filter crates (BPM/Key/Year/FLAC/AI) for quick harmonic sets and library curation.
 - [ ] **Rekordbox XML & M3U8 Export:** Export all analyzed BPMs, Camelot Keys, AI downbeats, and IN/OUT cuepoints to `rekordbox.xml` / `.m3u8`.
 
 ### 💻 Windows Desktop Player (Hybrid "Plex + Plexamp" Model)
 - [ ] **Phase 3 — Expandable Dual-Deck DJ Mode & Hardware:** Switch with 1 click from listening player to full Dual-Deck DJ view (stacked waveforms, EQ/faders), 4-channel **Master + Headphone Cue** routing, and **USB-MIDI** controller support (including a ready-to-use mapping for Pioneer/AlphaTheta **DDJ-FLX4**).
+
+## Completed in v2.15.0
+- [x] **Live Mix Recording (`🔴 Rec Mix` + Automatic `.cue` Tracklist) (`loose_tracks.py`, `audio_engine.js`, `app.js`, `index.html`, `styles.css`, `desktop/src-tauri/`, `desktop/ui/`):**
+  - Added a studio-level **`🔴 Rec Mix`** recorder tapped post-EQ / post-ReplayGain / post-True-Peak Limiter and **pre-volume/mute** so your listening volume never affects the recorded mix level.
+  - Automatically logs every track transition (timed cleanly to the Bar-1 Bass-Drop / deck handover) into a standards-compliant **`.cue`** sheet (`INDEX 01 MM:SS:FF`) plus a readable `.txt` tracklist.
+  - **Web UI & Server Exporter (`POST /api/audio/recordings/save`):** Stop recording to open the **Save Recorded DJ Mix** modal, edit mix title / DJ name, copy the tracklist, download locally immediately, or transcode via server FFmpeg into **MP3 320 kbps (Car & Plexamp)**, **FLAC Lossless**, **M4A 256 kbps**, or **WAV** inside `<Music Dir>/Recorded Mixes/` with instant 1-click playback (including clickable CUE chapters) and file downloads.
+  - **Desktop Player Native Lossless Recorder:** Added lock-free background 16-bit Stereo PCM `.wav` + `.cue` + `.txt` recording in Rust (`start_mix_recording` / `stop_mix_recording`) directly to `Music\Deckarr Mixes\`.
 
 ## Completed in v2.14.0
 - [x] **Energy Score (1–10) & DJ Set Arc (`models.py`, `database.py`, `audio_analyzer.py`, `loose_tracks.py`, `album_inspector.py`, `main.py`, `app.js`, `audio_engine.js`, `desktop/ui/`):**

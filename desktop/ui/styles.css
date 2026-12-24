@@ -1150,3 +1150,15 @@ body.dj-mixing-active .toast-container {
 .badge.e-high { background: rgba(245, 158, 11, 0.2); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.48); }
 .badge.e-max { background: rgba(244, 63, 94, 0.22); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.52); }
 .sug-tag.energy { color: #fcd34d; border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); font-weight: 600; }
+
+.rec-btn.is-recording {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: #ef4444;
+  color: #fca5a5;
+  font-weight: 700;
+  animation: recPulseDesktop 1.3s ease-in-out infinite;
+}
+@keyframes recPulseDesktop {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45); }
+  50% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0.0); }
+}
