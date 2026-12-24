@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 import random
 import re
 from pathlib import Path
@@ -410,23 +411,73 @@ class AutoMixPickRequest(BaseModel):
     current_path: Optional[str] = None
     current_bpm: Optional[float] = None
     current_camelot: Optional[str] = None
+    current_energy: Optional[int] = None
     last_artist: Optional[str] = None
     played_paths: list[str] = Field(default_factory=list)
     count: int = Field(default=1, ge=1, le=20)
     bpm_min: Optional[float] = None
     bpm_max: Optional[float] = None
+    set_arc: str = Field(default="auto")  # auto | warmup | peak_time | wave | afterhours
+    set_step: int = Field(default=0, ge=0)
 
 
 class AutoMixSuggestRequest(BaseModel):
     current_path: Optional[str] = None
     current_bpm: Optional[float] = None
     current_camelot: Optional[str] = None
+    current_energy: Optional[int] = None
     last_artist: Optional[str] = None
     exclude_paths: list[str] = Field(default_factory=list)
     limit: int = Field(default=5, ge=1, le=20)
     bpm_min: Optional[float] = None
     bpm_max: Optional[float] = None
     shuffle_variety: bool = False
+    set_arc: str = Field(default="auto")
+    set_step: int = Field(default=0, ge=0)
+
+
+_VALID_SET_ARCS = {"auto", "warmup", "peak_time", "wave", "afterhours"}
+
+
+def _target_energy_for_arc(
+    set_arc: str,
+    set_step: int,
+    cur_energy: Optional[int],
+) -> tuple[float, str, float]:
+    """
+    Compute (target_energy 1..10, human phase label, preferred bpm delta) for a DJ Set Arc.
+    """
+    arc = (set_arc or "auto").strip().lower()
+    if arc not in _VALID_SET_ARCS:
+        arc = "auto"
+    step = max(0, int(set_step or 0))
+
+    if arc == "warmup":
+        # Gradual sunrise/opener build: 4.0 -> 7.5 over ~10 tracks
+        tgt = min(7.6, 4.0 + step * 0.36)
+        return tgt, "Warm-Up Build", 1.2
+    if arc == "peak_time":
+        # Sustained high-energy club / festival peak: 8.3 -> 9.4
+        tgt = min(9.4, 8.3 + (step % 6) * 0.22)
+        return tgt, "Peak-Time", 1.0
+    if arc == "wave":
+        # Classic 2-hour festival rollercoaster: oscillates smoothly between 5.5 (breather) and 9.2 (climax)
+        phase = math.sin((step - 1) * (2.0 * math.pi / 10.0))
+        tgt = 7.35 + 1.85 * phase
+        # Derivative tells us whether we're climbing or breathing
+        slope = math.cos((step - 1) * (2.0 * math.pi / 10.0))
+        lbl = "Wave Climb" if slope >= 0.15 else ("Wave Peak" if phase >= 0.4 else "Wave Breather")
+        return tgt, lbl, (1.2 if slope >= 0 else -0.8)
+    if arc == "afterhours":
+        # Deep hypnotic late-night wind-down: 6.4 -> 3.4
+        tgt = max(3.4, 6.4 - step * 0.34)
+        return tgt, "Afterhours", -1.4
+
+    # Default "auto" (Natural Flow): stay smooth within ±1 of current track with subtle lift
+    if cur_energy is not None:
+        tgt = float(cur_energy) + (0.35 if cur_energy < 7 else (-0.25 if cur_energy >= 9 else 0.1))
+        return max(2.0, min(9.5, tgt)), "Natural Flow", 0.8
+    return 6.8, "Natural Flow", 0.8
 
 
 _CAMELOT_RE = re.compile(r"^(\d{1,2})([AB])$", re.IGNORECASE)
@@ -489,6 +540,7 @@ def _load_automix_candidates(
                 AudioAnalysisCache.loudness_lufs,
                 AudioAnalysisCache.replaygain_db,
                 AudioAnalysisCache.true_peak_db,
+                AudioAnalysisCache.energy_score,
                 AudioAnalysisCache.beat_offset_sec,
                 AudioAnalysisCache.mix_in_sec,
                 AudioAnalysisCache.mix_out_sec,
@@ -540,12 +592,13 @@ def _load_automix_candidates(
             "loudness_lufs": r[10],
             "replaygain_db": r[11],
             "true_peak_db": r[12],
-            "beat_offset_sec": r[13],
-            "mix_in_sec": r[14],
-            "mix_out_sec": r[15],
-            "is_transcode": r[16],
-            "ai_analyzed": bool(r[17]),
-            "cue_source": r[18] or "heuristic",
+            "energy_score": int(r[13]) if r[13] is not None else None,
+            "beat_offset_sec": r[14],
+            "mix_in_sec": r[15],
+            "mix_out_sec": r[16],
+            "is_transcode": r[17],
+            "ai_analyzed": bool(r[18]),
+            "cue_source": r[19] or "heuristic",
         })
     return candidates
 
@@ -556,10 +609,12 @@ def _resolve_seed_metadata(
     current_bpm: Optional[float],
     current_camelot: Optional[str],
     last_artist: Optional[str],
-) -> tuple[Optional[float], Optional[tuple[int, str]], str, str]:
-    """Resolve seed track BPM, Camelot Key, Artist, and Title from cache or filename."""
+    current_energy: Optional[int] = None,
+) -> tuple[Optional[float], Optional[tuple[int, str]], str, str, Optional[int]]:
+    """Resolve seed track BPM, Camelot Key, Artist, Title, and Energy Score from cache or filename."""
     cur_bpm = current_bpm
     cur_cam = _parse_camelot(current_camelot)
+    cur_energy = int(current_energy) if current_energy is not None else None
     cur_artist_raw = (last_artist or "").strip()
     cur_title_raw = ""
 
@@ -583,9 +638,9 @@ def _resolve_seed_metadata(
             else:
                 cur_title_raw = stem_clean
 
-        if cur_bpm is None or cur_cam is None:
+        if cur_bpm is None or cur_cam is None or cur_energy is None:
             cached_cur = (
-                db.query(AudioAnalysisCache.bpm, AudioAnalysisCache.camelot_key)
+                db.query(AudioAnalysisCache.bpm, AudioAnalysisCache.camelot_key, AudioAnalysisCache.energy_score)
                 .filter(AudioAnalysisCache.file_path == current_path)
                 .first()
             )
@@ -594,8 +649,10 @@ def _resolve_seed_metadata(
                     cur_bpm = float(cached_cur[0])
                 if cur_cam is None and cached_cur[1]:
                     cur_cam = _parse_camelot(cached_cur[1])
+                if cur_energy is None and cached_cur[2] is not None:
+                    cur_energy = int(cached_cur[2])
 
-    return cur_bpm, cur_cam, cur_artist_raw, cur_title_raw
+    return cur_bpm, cur_cam, cur_artist_raw, cur_title_raw, cur_energy
 
 
 def _score_automix_candidates(
@@ -606,12 +663,17 @@ def _score_automix_candidates(
     cur_artist_raw: str,
     cur_title_raw: str,
     jitter_max: float = 5.5,
+    cur_energy: Optional[int] = None,
+    set_arc: str = "auto",
+    set_step: int = 0,
 ) -> list[tuple[float, int, dict[str, Any], str, list[dict[str, str]]]]:
-    """Score candidate tracks using DJ Transition Brain, Camelot Wheel, BPM proximity, and AI/DJ Cues."""
+    """Score candidate tracks using DJ Transition Brain, Camelot Wheel, BPM proximity, Energy Set Arc, and AI/DJ Cues."""
     from app.services.transition_graph import lookup_transition_bonuses, normalize_track_key
 
     cur_artist_norm = (cur_artist_raw or "").strip().lower()
     dj_bonuses = lookup_transition_bonuses(db, cur_artist_raw, cur_title_raw) if cur_title_raw else {}
+    arc_norm = (set_arc or "auto").strip().lower()
+    target_energy, arc_label, prefer_bpm_delta = _target_energy_for_arc(arc_norm, set_step, cur_energy)
 
     scored: list[tuple[float, int, dict[str, Any], str, list[dict[str, str]]]] = []
     for c in candidates:
@@ -668,13 +730,43 @@ def _score_automix_candidates(
                 tags.append({"kind": "bpm", "text": lbl})
             else:
                 score -= min(80.0, adiff * 4.5)
-            # Subtle natural Trance energy progression (+0.5 to +2.5 BPM build-up)
-            if 0.0 <= diff <= 2.5 and cur_bpm < 140.0:
+            # Arc-aware tempo direction bonus
+            if prefer_bpm_delta > 0 and 0.0 <= diff <= 2.8 and cur_bpm < 142.0:
                 score += 6.0
+            elif prefer_bpm_delta < 0 and -2.8 <= diff <= 0.0 and cur_bpm > 118.0:
+                score += 7.0
             elif -2.0 <= diff <= 0.0 and cur_bpm >= 140.0:
                 score += 5.0
         elif c_bpm:
             score += 6.0
+
+        # 2b) Energy Score (1..10) & DJ Set Arc progression
+        c_energy = c.get("energy_score")
+        if c_energy is not None:
+            ediff = abs(float(c_energy) - target_energy)
+            arc_weight = 1.0 if arc_norm == "auto" else 1.45
+            if ediff <= 0.75:
+                score += 24.0 * arc_weight
+            elif ediff <= 1.5:
+                score += 17.0 * arc_weight
+            elif ediff <= 2.4:
+                score += 6.0 * arc_weight
+            else:
+                score -= min(48.0, (ediff - 2.0) * 14.0 * arc_weight)
+
+            # Avoid jarring sudden energy cliffs (±4+) even in Wave mode
+            if cur_energy is not None and abs(c_energy - cur_energy) >= 4:
+                score -= 18.0
+
+            if ediff <= 1.6:
+                if arc_norm != "auto":
+                    e_lbl = f"⚡ E{c_energy} ({arc_label})"
+                elif cur_energy is not None and c_energy != cur_energy:
+                    e_lbl = f"⚡ E{cur_energy}→E{c_energy}"
+                else:
+                    e_lbl = f"⚡ E{c_energy}"
+                reasons.append(e_lbl)
+                tags.append({"kind": "energy", "text": e_lbl})
 
         # 3) Avoid same artist twice in a row
         cand_artist_norm = (c.get("artist") or "").strip().lower()
@@ -696,11 +788,11 @@ def _score_automix_candidates(
             score += 4.0
 
         # Compute clean 0-99% display score before random jitter
-        # Typical max without graph is ~148 (54 key + 56 bpm + 6 prog + 28 AI + 4 lossless); with graph up to ~210+
-        if cur_bpm or cur_cam or dj_bonuses:
-            pct = int(round(max(25.0, min(99.0, 32.0 + (score / 150.0) * 64.0))))
+        max_ref = 178.0 if arc_norm != "auto" else 168.0
+        if cur_bpm or cur_cam or dj_bonuses or cur_energy is not None:
+            pct = int(round(max(25.0, min(99.0, 30.0 + (score / max_ref) * 66.0))))
         else:
-            pct = int(round(max(50.0, min(92.0, 62.0 + (score / 60.0) * 28.0))))
+            pct = int(round(max(50.0, min(94.0, 62.0 + (score / 75.0) * 30.0))))
 
         final_score = score + (random.uniform(0.0, jitter_max) if jitter_max > 0 else 0.0)
         scored.append((final_score, pct, c, " • ".join(reasons) if reasons else "Auto-DJ Match", tags))
@@ -716,8 +808,8 @@ def pick_automix_tracks(
 ) -> dict[str, Any]:
     """
     Smart Auto-DJ track picker across the user's entire Loose Tracks library (no manual selection needed!).
-    Uses Camelot Wheel harmonic compatibility, ±4-6 BPM beatmatch proximity, gentle tempo build-up,
-    and artist diversity to choose seamless next tracks on demand.
+    Uses Camelot Wheel harmonic compatibility, ±4-6 BPM beatmatch proximity, Energy Score & DJ Set Arc
+    (Warm-Up, Peak-Time, Wave, Afterhours), and artist diversity to choose seamless next tracks on demand.
     """
     played_set = set(payload.played_paths or [])
     if payload.current_path:
@@ -725,21 +817,50 @@ def pick_automix_tracks(
 
     candidates = _load_automix_candidates(db, played_set, payload.bpm_min, payload.bpm_max)
     if not candidates:
-        return {"tracks": [], "pool_size": 0}
+        return {"tracks": [], "pool_size": 0, "set_arc": payload.set_arc}
 
-    cur_bpm, cur_cam, cur_artist_raw, cur_title_raw = _resolve_seed_metadata(
-        db, payload.current_path, payload.current_bpm, payload.current_camelot, payload.last_artist
+    cur_bpm, cur_cam, cur_artist_raw, cur_title_raw, cur_energy = _resolve_seed_metadata(
+        db,
+        payload.current_path,
+        payload.current_bpm,
+        payload.current_camelot,
+        payload.last_artist,
+        current_energy=payload.current_energy,
     )
+
+    arc_norm = (payload.set_arc or "auto").strip().lower()
+    if arc_norm not in _VALID_SET_ARCS:
+        arc_norm = "auto"
 
     picked: list[dict[str, Any]] = []
     remaining = candidates
+    base_step = max(0, int(payload.set_step or 0))
 
     for step_idx in range(payload.count):
         if not remaining:
             break
+        cur_step = base_step + step_idx
 
-        # Fresh Auto-DJ start (no current track yet): pick a strong analyzed Trance/Electronic seed randomly!
+        # Fresh Auto-DJ start (no current track yet): pick a strong analyzed opener matching the Set Arc's starting energy!
         if step_idx == 0 and not payload.current_path and cur_bpm is None and cur_cam is None:
+            tgt_e, arc_lbl, _ = _target_energy_for_arc(arc_norm, cur_step, None)
+            def _fits_opener_energy(c: dict[str, Any]) -> bool:
+                if arc_norm == "auto":
+                    return True
+                es = c.get("energy_score")
+                return es is not None and abs(float(es) - tgt_e) <= 1.8
+
+            ai_arc_pool = [
+                c for c in remaining
+                if (c.get("ai_analyzed") or c.get("cue_source") in ("manual", "dj_tag"))
+                and c["bpm"] and 110.0 <= c["bpm"] <= 150.0 and c["camelot_key"]
+                and _fits_opener_energy(c)
+            ]
+            analyzed_arc_pool = [
+                c for c in remaining
+                if c["bpm"] and 110.0 <= c["bpm"] <= 150.0 and c["camelot_key"]
+                and _fits_opener_energy(c)
+            ]
             ai_pool = [
                 c for c in remaining
                 if (c.get("ai_analyzed") or c.get("cue_source") in ("manual", "dj_tag"))
@@ -749,7 +870,13 @@ def pick_automix_tracks(
                 c for c in remaining
                 if c["bpm"] and 115.0 <= c["bpm"] <= 148.0 and c["camelot_key"]
             ]
-            seed_pool = ai_pool if len(ai_pool) >= 2 else (analyzed_pool if len(analyzed_pool) >= 5 else remaining)
+            seed_pool = (
+                ai_arc_pool if len(ai_arc_pool) >= 2
+                else analyzed_arc_pool if len(analyzed_arc_pool) >= 4
+                else ai_pool if len(ai_pool) >= 2
+                else analyzed_pool if len(analyzed_pool) >= 5
+                else remaining
+            )
             random.shuffle(seed_pool)
             chosen = None
             for cand in seed_pool[:40]:
@@ -759,22 +886,34 @@ def pick_automix_tracks(
             if not chosen:
                 chosen = seed_pool[0]
             chosen = dict(chosen)
+            e_tag = f" • ⚡ E{chosen['energy_score']}" if chosen.get("energy_score") else ""
+            arc_tag = f"{arc_lbl} Opener" if arc_norm != "auto" else "Auto-DJ Opener"
             chosen["match_reason"] = (
-                f"Auto-DJ Opener • {round(chosen['bpm'])} BPM {chosen['camelot_key']}"
+                f"{arc_tag} • {round(chosen['bpm'])} BPM {chosen['camelot_key']}{e_tag}"
                 if chosen.get("bpm") and chosen.get("camelot_key")
-                else "Auto-DJ Opener"
+                else f"{arc_tag}{e_tag}"
             )
             chosen["match_pct"] = 95
             picked.append(chosen)
             remaining = [c for c in remaining if c["file_path"] != chosen["file_path"]]
             cur_bpm = chosen.get("bpm")
             cur_cam = _parse_camelot(chosen.get("camelot_key"))
+            cur_energy = chosen.get("energy_score")
             cur_artist_raw = (chosen.get("artist") or "").strip()
             cur_title_raw = (chosen.get("title") or "").strip()
             continue
 
         scored = _score_automix_candidates(
-            db, remaining, cur_bpm, cur_cam, cur_artist_raw, cur_title_raw, jitter_max=5.5
+            db,
+            remaining,
+            cur_bpm,
+            cur_cam,
+            cur_artist_raw,
+            cur_title_raw,
+            jitter_max=5.5,
+            cur_energy=cur_energy,
+            set_arc=arc_norm,
+            set_step=cur_step + (1 if payload.current_path else 0),
         )
         # Pick weighted random among top 8 valid existing tracks
         top_valid = []
@@ -786,7 +925,7 @@ def pick_automix_tracks(
         if not top_valid:
             break
 
-        # Softmax-like positive weights favoring the very best harmonic+BPM matches
+        # Softmax-like positive weights favoring the very best harmonic+BPM+Energy matches
         min_sc = top_valid[-1][0]
         weights = [max(1.0, (sc - min_sc + 4.0) ** 1.5) for sc, _, _, _ in top_valid]
         idx = random.choices(range(len(top_valid)), weights=weights, k=1)[0]
@@ -799,10 +938,11 @@ def pick_automix_tracks(
         remaining = [c for c in remaining if c["file_path"] != chosen["file_path"]]
         cur_bpm = chosen.get("bpm") or cur_bpm
         cur_cam = _parse_camelot(chosen.get("camelot_key")) or cur_cam
+        cur_energy = chosen.get("energy_score") if chosen.get("energy_score") is not None else cur_energy
         cur_artist_raw = (chosen.get("artist") or "").strip()
         cur_title_raw = (chosen.get("title") or "").strip()
 
-    return {"tracks": picked, "pool_size": len(candidates)}
+    return {"tracks": picked, "pool_size": len(candidates), "set_arc": arc_norm}
 
 
 @router.post("/audio/automix/suggest")
@@ -811,7 +951,7 @@ def suggest_automix_tracks(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """
-    Return the Top N best-matching next tracks (Camelot Key + BPM + DJ Transition Brain + AI Cues)
+    Return the Top N best-matching next tracks (Camelot Key + BPM + Energy Set Arc + DJ Transition Brain + AI Cues)
     for the Live DJ Suggestions panel next to the player queue.
     """
     excluded = set(payload.exclude_paths or [])
@@ -819,22 +959,45 @@ def suggest_automix_tracks(
         excluded.add(payload.current_path)
 
     candidates = _load_automix_candidates(db, excluded, payload.bpm_min, payload.bpm_max)
-    cur_bpm, cur_cam, cur_artist_raw, cur_title_raw = _resolve_seed_metadata(
-        db, payload.current_path, payload.current_bpm, payload.current_camelot, payload.last_artist
+    cur_bpm, cur_cam, cur_artist_raw, cur_title_raw, cur_energy = _resolve_seed_metadata(
+        db,
+        payload.current_path,
+        payload.current_bpm,
+        payload.current_camelot,
+        payload.last_artist,
+        current_energy=payload.current_energy,
     )
+    arc_norm = (payload.set_arc or "auto").strip().lower()
+    if arc_norm not in _VALID_SET_ARCS:
+        arc_norm = "auto"
+    tgt_energy, arc_phase, _ = _target_energy_for_arc(arc_norm, payload.set_step, cur_energy)
+
     seed_info = {
         "file_path": payload.current_path or "",
         "artist": cur_artist_raw,
         "title": cur_title_raw,
         "bpm": cur_bpm,
         "camelot_key": f"{cur_cam[0]}{cur_cam[1]}" if cur_cam else "",
+        "energy_score": cur_energy,
+        "set_arc": arc_norm,
+        "target_energy": round(tgt_energy, 1),
+        "arc_phase": arc_phase,
     }
     if not candidates:
         return {"seed": seed_info, "suggestions": [], "pool_size": 0}
 
     jitter = 16.0 if payload.shuffle_variety else 1.5
     scored = _score_automix_candidates(
-        db, candidates, cur_bpm, cur_cam, cur_artist_raw, cur_title_raw, jitter_max=jitter
+        db,
+        candidates,
+        cur_bpm,
+        cur_cam,
+        cur_artist_raw,
+        cur_title_raw,
+        jitter_max=jitter,
+        cur_energy=cur_energy,
+        set_arc=arc_norm,
+        set_step=payload.set_step,
     )
 
     suggestions: list[dict[str, Any]] = []

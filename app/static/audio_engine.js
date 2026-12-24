@@ -31,6 +31,7 @@
     crossfadeSec: 8,        // 2..16s (for crossfade mode)
     automixBeats: 32,       // 16 | 32 | 64 beats (for DJ automix)
     automixStyle: "smart",  // smart | bass_swap | echo_out | filter_blend | drop_swap | wash
+    setArc: "auto",         // auto | warmup | peak_time | wave | afterhours
     beatmatch: true,        // live BPM pitch-sync (preserves Camelot Key)
     bassSwap: true,         // 3-band DJ Isolator Bass-Swap at transition midpoint
     hpfSweep: true,         // Pioneer DJM-style High-Pass Filter sweep on outgoing track

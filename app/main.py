@@ -13,6 +13,7 @@ from app import __version__
 from app.config import config
 from app.database import db_session, init_db
 from app.routers import activity, filesystem, loose_tracks, releases, series, settings
+from app.services.audio_analyzer import backfill_missing_energy_scores
 from app.services.log_buffer import setup_deckarr_logging
 from app.services.loose_tracks import relink_orphaned_analysis_cache
 from app.services.scheduler import start_scheduler, stop_scheduler
@@ -32,8 +33,9 @@ async def lifespan(_app: FastAPI):
     try:
         with db_session() as db:
             relink_orphaned_analysis_cache(db)
+            backfill_missing_energy_scores(db)
     except Exception:
-        logging.getLogger(__name__).exception("Startup orphaned analysis cache relink failed")
+        logging.getLogger(__name__).exception("Startup analysis cache maintenance failed")
     start_scheduler()
     try:
         yield

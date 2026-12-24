@@ -81,6 +81,7 @@ def get_cached_analysis_summary(db: Session, file_path: Path) -> dict[str, Any]:
             "bpm_source": row.bpm_source or "",
             "musical_key": row.musical_key or "",
             "camelot_key": row.camelot_key or "",
+            "energy_score": row.energy_score,
             "is_transcode": row.is_transcode,
             "cutoff_khz": row.cutoff_khz,
         }
@@ -90,6 +91,7 @@ def get_cached_analysis_summary(db: Session, file_path: Path) -> dict[str, Any]:
         "bpm_source": "tag" if tag_bpm is not None else "",
         "musical_key": "",
         "camelot_key": "",
+        "energy_score": None,
         "is_transcode": None,
         "cutoff_khz": None,
     }
@@ -273,6 +275,150 @@ def _compute_kick_bar_energies(
     return scores
 
 
+def compute_energy_score(
+    bpm: Optional[float] = None,
+    loudness_lufs: Optional[float] = None,
+    peaks: Optional[list[float]] = None,
+    kick_bars: Optional[list[float]] = None,
+    segments: Optional[list[dict[str, Any]]] = None,
+) -> Optional[int]:
+    """
+    Compute a Mixed In Key-style electronic music Energy Score on a 1..10 scale:
+      1-3: Ambient / Chillout / Deep Afterhours
+      4-5: Warm-Up / Deep House / Melodic Progressive
+      6-7: Driving Progressive / Classic Trance / Club Groove
+      8-9: Peak-Time / Uplifting Trance / Energetic Techno
+      10 : Full-Throttle / Relentless Peak-Time Banger
+    Works both with live PCM kick-bar energies AND purely from cached SQLite analysis fields.
+    """
+    if bpm is None and loudness_lufs is None and not peaks:
+        return None
+
+    # 1) Tempo / Rhythmic Drive (0.0 .. 3.2 pts)
+    if bpm is not None and 40.0 <= bpm <= 240.0:
+        eff_bpm = float(bpm)
+        if eff_bpm < 85.0:
+            eff_bpm *= 2.0
+        elif eff_bpm > 175.0:
+            eff_bpm *= 0.5
+        if eff_bpm <= 100.0:
+            bpm_pts = 0.35
+        elif eff_bpm <= 122.0:
+            bpm_pts = 0.35 + ((eff_bpm - 100.0) / 22.0) * 1.35
+        elif eff_bpm <= 134.0:
+            bpm_pts = 1.70 + ((eff_bpm - 122.0) / 12.0) * 0.95
+        elif eff_bpm <= 144.0:
+            bpm_pts = 2.65 + ((eff_bpm - 134.0) / 10.0) * 0.55
+        else:
+            bpm_pts = 3.20
+    else:
+        bpm_pts = 1.60
+
+    # 2) Perceived Loudness & Mastering Density (0.0 .. 2.6 pts)
+    if loudness_lufs is not None and -40.0 <= loudness_lufs <= 0.0:
+        # Map -20 LUFS -> 0.20, -14 LUFS -> 1.15, -9.5 LUFS -> 2.10, -6.5 LUFS -> 2.60
+        lufs_norm = max(0.0, min(1.0, (float(loudness_lufs) + 20.5) / 14.0))
+        lufs_pts = 0.20 + lufs_norm * 2.40
+    else:
+        lufs_pts = 1.30
+
+    # 3) Waveform Envelope Density & Sustained Club Drive (0.0 .. 2.4 pts)
+    # Inspect core body (15%..85%) so long DJ intro/outro beats don't pull down peak-time tracks
+    wave_pts = 1.20
+    rhythm_fallback_pts = 0.90
+    if peaks and len(peaks) >= 16:
+        n = len(peaks)
+        body = [max(0.0, min(1.0, float(v))) for v in peaks[int(n * 0.15) : max(int(n * 0.15) + 4, int(n * 0.85))]]
+        sb = sorted(body)
+        bn = len(sb)
+        mean_b = sum(body) / bn
+        p85 = sb[min(bn - 1, int(bn * 0.85))]
+        p30 = sb[min(bn - 1, int(bn * 0.30))]
+        high_ratio = sum(1 for v in body if v >= 0.65) / bn
+        wave_raw = (
+            max(0.0, min(1.0, (mean_b - 0.22) / 0.56)) * 0.42
+            + max(0.0, min(1.0, (p85 - 0.38) / 0.56)) * 0.33
+            + max(0.0, min(1.0, high_ratio / 0.78)) * 0.25
+        )
+        wave_pts = 0.20 + wave_raw * 2.20
+
+        # Rhythmic transient activity from frame-to-frame peak variation + dynamic punch
+        diffs = [abs(body[i] - body[i - 1]) for i in range(1, bn)]
+        avg_diff = sum(diffs) / max(1, len(diffs))
+        contrast = max(0.0, p85 - p30)
+        rhythm_fallback_pts = 0.20 + max(0.0, min(1.0, avg_diff / 0.22)) * 0.90 + max(0.0, min(1.0, contrast / 0.55)) * 0.45
+
+    # 4) Kick-Drum Punch / Drop Structure (0.0 .. 1.8 pts)
+    rhythm_pts = rhythm_fallback_pts
+    if kick_bars and len(kick_bars) >= 8:
+        kn = len(kick_bars)
+        k_body = kick_bars[int(kn * 0.15) : max(int(kn * 0.15) + 4, int(kn * 0.85))]
+        k_sorted = sorted(k_body)
+        k_ref = k_sorted[min(len(k_sorted) - 1, int(len(k_sorted) * 0.75))] if k_sorted else 0.0
+        if k_ref > 1e-3:
+            active_ratio = sum(1 for k in k_body if k >= k_ref * 0.45) / len(k_body)
+            punch_norm = max(0.0, min(1.0, math.log10(max(1.0, k_ref)) / 3.9))
+            rhythm_pts = 0.25 + active_ratio * 0.85 + punch_norm * 0.70
+    elif segments:
+        total_seg_dur = 0.0
+        drop_dur = 0.0
+        for s in segments:
+            if not isinstance(s, dict):
+                continue
+            sd = max(0.0, float(s.get("end") or 0.0) - float(s.get("start") or 0.0))
+            total_seg_dur += sd
+            lbl = str(s.get("label") or "").lower()
+            if lbl in ("chorus", "drop", "inst", "solo"):
+                drop_dur += sd
+            elif lbl in ("verse", "groove", "bridge", "buildup"):
+                drop_dur += sd * 0.55
+        if total_seg_dur > 10.0:
+            drop_share = max(0.0, min(1.0, drop_dur / total_seg_dur))
+            rhythm_pts = min(1.80, rhythm_fallback_pts * 0.55 + drop_share * 1.15)
+
+    total = bpm_pts + lufs_pts + wave_pts + min(1.80, rhythm_pts)
+    # Map calibrated 0.8..9.9 sum cleanly onto 1..10 integer scale
+    scaled = 1.0 + ((total - 1.2) / 8.3) * 9.0
+    return max(1, min(10, int(round(scaled))))
+
+
+def backfill_missing_energy_scores(db: Session) -> int:
+    """
+    Fast SQLite-only startup backfill: populate energy_score (1..10) for all already-analyzed
+    AudioAnalysisCache rows without reading any audio files from disk.
+    """
+    rows = (
+        db.query(AudioAnalysisCache)
+        .filter(AudioAnalysisCache.energy_score.is_(None))
+        .all()
+    )
+    if not rows:
+        return 0
+    updated = 0
+    for row in rows:
+        try:
+            peaks = json.loads(row.peaks_json) if row.peaks_json and row.peaks_json != "[]" else None
+        except Exception:
+            peaks = None
+        try:
+            segs = json.loads(row.segments_json) if row.segments_json and row.segments_json != "[]" else None
+        except Exception:
+            segs = None
+        score = compute_energy_score(
+            bpm=row.bpm,
+            loudness_lufs=row.loudness_lufs,
+            peaks=peaks,
+            segments=segs,
+        )
+        if score is not None:
+            row.energy_score = score
+            updated += 1
+    if updated > 0:
+        db.commit()
+        logger.info("Backfilled Energy Score (1-10) for %d cached audio track(s).", updated)
+    return updated
+
+
 def _compute_dj_mix_points(
     peaks: list[float],
     duration_sec: float,
@@ -410,6 +556,17 @@ def analyze_audio_file(db: Session, file_path: Path, force: bool = False) -> dic
                 except Exception:
                     cached_downbeats = []
                 cached_segments = snap_segments_to_downbeats(cached_segments, cached_downbeats, bpm=cached.bpm)
+                energy_val = cached.energy_score
+                if energy_val is None:
+                    energy_val = compute_energy_score(
+                        bpm=cached.bpm,
+                        loudness_lufs=cached.loudness_lufs,
+                        peaks=cached_peaks,
+                        segments=cached_segments,
+                    )
+                    if energy_val is not None:
+                        cached.energy_score = energy_val
+                        db.commit()
                 return {
                     "file_path": key,
                     "duration_sec": cached.duration_sec,
@@ -417,6 +574,7 @@ def analyze_audio_file(db: Session, file_path: Path, force: bool = False) -> dic
                     "bpm_source": cached.bpm_source,
                     "musical_key": cached.musical_key,
                     "camelot_key": cached.camelot_key,
+                    "energy_score": energy_val,
                     "is_transcode": cached.is_transcode,
                     "cutoff_khz": cached.cutoff_khz,
                     "loudness_lufs": cached.loudness_lufs,
@@ -452,6 +610,7 @@ def analyze_audio_file(db: Session, file_path: Path, force: bool = False) -> dic
     loudness_lufs: Optional[float] = None
     replaygain_db: Optional[float] = None
     true_peak_db: Optional[float] = None
+    energy_score: Optional[int] = None
     beat_offset_sec: Optional[float] = None
     mix_in_sec: Optional[float] = None
     mix_out_sec: Optional[float] = None
@@ -466,6 +625,7 @@ def analyze_audio_file(db: Session, file_path: Path, force: bool = False) -> dic
             loudness_lufs = ff["loudness_lufs"]
             replaygain_db = ff["replaygain_db"]
             true_peak_db = ff["true_peak_db"]
+            energy_score = ff.get("energy_score")
             beat_offset_sec = ff["beat_offset_sec"]
             mix_in_sec = ff["mix_in_sec"]
             mix_out_sec = ff["mix_out_sec"]
@@ -511,6 +671,9 @@ def analyze_audio_file(db: Session, file_path: Path, force: bool = False) -> dic
     row.loudness_lufs = loudness_lufs
     row.replaygain_db = replaygain_db
     row.true_peak_db = true_peak_db
+    if energy_score is None:
+        energy_score = compute_energy_score(bpm=row.bpm, loudness_lufs=loudness_lufs, peaks=peaks)
+    row.energy_score = energy_score
 
     # Respect user manual cues & existing AI cues; otherwise check embedded DJ tags (Serato/Mixed In Key) first!
     if row.cue_source != "manual" and (not row.ai_analyzed or force):
@@ -545,6 +708,7 @@ def analyze_audio_file(db: Session, file_path: Path, force: bool = False) -> dic
         "bpm_source": row.bpm_source,
         "musical_key": musical_key,
         "camelot_key": camelot_key,
+        "energy_score": row.energy_score,
         "is_transcode": is_transcode,
         "cutoff_khz": cutoff_khz,
         "loudness_lufs": loudness_lufs,
@@ -614,6 +778,14 @@ def _analyze_via_ffmpeg(file_path: Path, tag_rg_db: Optional[float] = None) -> d
     bpm, beat_offset_sec = _estimate_electronic_bpm_and_phase(window, window_start_sec)
     musical_key, camelot_key = _estimate_musical_key(window)
     mix_in_sec, mix_out_sec = _compute_dj_mix_points(peaks, duration_sec, bpm, beat_offset_sec, samples=samples)
+    beat_period = (60.0 / bpm) if (bpm and 80.0 <= bpm <= 185.0) else 0.44
+    kick_bars = _compute_kick_bar_energies(samples, duration_sec, bar_sec=beat_period * 4.0)
+    energy_score = compute_energy_score(
+        bpm=bpm,
+        loudness_lufs=loudness_lufs,
+        peaks=peaks,
+        kick_bars=kick_bars,
+    )
     return {
         "peaks": peaks,
         "bpm": bpm,
@@ -623,6 +795,7 @@ def _analyze_via_ffmpeg(file_path: Path, tag_rg_db: Optional[float] = None) -> d
         "loudness_lufs": loudness_lufs,
         "replaygain_db": replaygain_db,
         "true_peak_db": true_peak_db,
+        "energy_score": energy_score,
         "beat_offset_sec": beat_offset_sec,
         "mix_in_sec": mix_in_sec,
         "mix_out_sec": mix_out_sec,
@@ -1139,6 +1312,7 @@ def _analyze_one_worker(path_str: str) -> dict[str, Any]:
             "loudness_lufs": ff["loudness_lufs"],
             "replaygain_db": ff["replaygain_db"],
             "true_peak_db": ff["true_peak_db"],
+            "energy_score": ff.get("energy_score"),
             "beat_offset_sec": ff["beat_offset_sec"],
             "mix_in_sec": ff["mix_in_sec"],
             "mix_out_sec": ff["mix_out_sec"],
@@ -1250,6 +1424,9 @@ def _run_loose_analysis_worker(requested_paths: list[str], force: bool) -> None:
                         row.loudness_lufs = res["loudness_lufs"]
                         row.replaygain_db = res["replaygain_db"]
                         row.true_peak_db = res["true_peak_db"]
+                        row.energy_score = res.get("energy_score") or compute_energy_score(
+                            bpm=row.bpm, loudness_lufs=res["loudness_lufs"], peaks=res.get("peaks")
+                        )
                         if row.cue_source != "manual" and (not row.ai_analyzed or force):
                             row.mix_in_sec = res["mix_in_sec"]
                             row.mix_out_sec = res["mix_out_sec"]

@@ -27,6 +27,7 @@
   const LS_SERVER = "deckarr_desktop_server_url";
   const LS_THEME = "deckarr_desktop_theme";
   const LS_AUDIO = "deckarr_desktop_audio_settings";
+  const LS_SET_ARC = "deckarr_desktop_set_arc";
 
   const appState = {
     serverUrl: (localStorage.getItem(LS_SERVER) || "").replace(/\/+$/, ""),
@@ -43,6 +44,8 @@
     looseBpmMin: "",
     looseBpmMax: "",
     looseKey: "",
+    looseEnergy: "",
+    setArc: localStorage.getItem(LS_SET_ARC) || "auto",
     devices: [],
     audioSettings: null,
     engineSnap: null,
@@ -57,6 +60,32 @@
     requestSeq: 0,
     lastMediaPush: 0,
   };
+
+  function energyClass(score) {
+    const n = Number(score);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    if (n <= 3) return "e-low";
+    if (n <= 5) return "e-warm";
+    if (n <= 7) return "e-mid";
+    if (n <= 9) return "e-high";
+    return "e-max";
+  }
+
+  function renderEnergyBadge(score) {
+    const n = Number(score);
+    if (!Number.isFinite(n) || n < 1 || n > 10) return "";
+    return `<span class="badge ${energyClass(n)}" title="Energy ${n}/10">&#9889; E${n}</span>`;
+  }
+
+  function setDesktopSetArc(arc) {
+    appState.setArc = arc || "auto";
+    try { localStorage.setItem(LS_SET_ARC, appState.setArc); } catch (_) {}
+    appState.djSuggestionsSeedKey = "";
+    if (appState.activeView === "queue") {
+      renderCurrentView();
+      refreshDesktopDjSuggestions(false);
+    }
+  }
 
   function esc(str) {
     return String(str ?? "")
@@ -351,6 +380,7 @@
         bpm: data.bpm ?? track.bpm,
         camelot_key: data.camelot_key || track.camelot_key,
         musical_key: data.musical_key || track.musical_key,
+        energy_score: data.energy_score ?? track.energy_score ?? null,
         loudness_lufs: data.loudness_lufs ?? track.loudness_lufs,
         replaygain_db: data.replaygain_db ?? track.replaygain_db,
         true_peak_db: data.true_peak_db ?? track.true_peak_db,
@@ -384,7 +414,9 @@
     const isCur = anchor && anchor === appState.queue[appState.queueIndex];
     const anchorBpm = isCur ? (appState.activeAnalysis?.bpm || anchor?.bpm || null) : (anchor?.bpm || null);
     const anchorKey = isCur ? (appState.activeAnalysis?.camelot_key || anchor?.camelot_key || null) : (anchor?.camelot_key || null);
-    const seedKey = `${anchor?.file_path || ""}|${anchorBpm || ""}|${anchorKey || ""}|${appState.djSuggestAnchor}|${appState.queue.length}`;
+    const anchorEnergy = isCur ? (appState.activeAnalysis?.energy_score ?? anchor?.energy_score ?? null) : (anchor?.energy_score ?? null);
+    const suggestStep = appState.djSuggestAnchor === "tail" ? Math.max(0, appState.queue.length) : Math.max(0, appState.queueIndex + 1);
+    const seedKey = `${anchor?.file_path || ""}|${anchorBpm || ""}|${anchorKey || ""}|${anchorEnergy ?? ""}|${appState.setArc}|${appState.djSuggestAnchor}|${appState.queue.length}`;
     if (!shuffleVariety && seedKey === appState.djSuggestionsSeedKey && appState.djSuggestions.length > 0) {
       return;
     }
@@ -409,10 +441,13 @@
           current_path: anchor?.file_path || null,
           current_bpm: anchorBpm,
           current_camelot: anchorKey,
+          current_energy: anchorEnergy,
           last_artist: artistGuess || null,
           exclude_paths: Array.from(excludeSet).slice(-350),
           limit: 5,
           shuffle_variety: Boolean(shuffleVariety),
+          set_arc: appState.setArc || "auto",
+          set_step: suggestStep,
         },
       });
       appState.djSuggestions = (res && Array.isArray(res.suggestions)) ? res.suggestions : [];
@@ -443,9 +478,12 @@
           current_path: seedTrack.file_path,
           current_bpm: seedTrack.bpm || null,
           current_camelot: seedTrack.camelot_key || null,
+          current_energy: seedTrack.energy_score ?? null,
           last_artist: artistGuess || null,
           played_paths: [seedTrack.file_path],
           count: 5,
+          set_arc: appState.setArc || "auto",
+          set_step: keepPlayingCurrent ? Math.max(0, appState.queueIndex + 1) : 1,
         },
       });
       const followUps = (res && res.tracks) || [];
@@ -483,9 +521,12 @@
           current_path: cur?.file_path || null,
           current_bpm: appState.activeAnalysis?.bpm || cur?.bpm || null,
           current_camelot: appState.activeAnalysis?.camelot_key || cur?.camelot_key || null,
+          current_energy: appState.activeAnalysis?.energy_score ?? cur?.energy_score ?? null,
           last_artist: artistGuess || null,
           played_paths: played,
           count: 1,
+          set_arc: appState.setArc || "auto",
+          set_step: Math.max(0, appState.queue.length),
         },
       });
       if (res && Array.isArray(res.tracks) && res.tracks.length > 0) {
@@ -561,7 +602,7 @@
     try {
       const res = await api("/api/audio/automix/pick", {
         method: "POST",
-        body: { played_paths: [], count: 6 },
+        body: { played_paths: [], count: 6, set_arc: appState.setArc || "auto", set_step: 0 },
       });
       const tracks = (res && res.tracks) || [];
       if (!tracks.length) {
@@ -682,6 +723,7 @@
     const coverEl = document.getElementById("player-cover");
     const bpmEl = document.getElementById("badge-bpm");
     const keyEl = document.getElementById("badge-key");
+    const energyEl = document.getElementById("badge-energy");
     const qPos = document.getElementById("queue-pos");
     const isMixed = Boolean(track && track.is_mixed_album);
 
@@ -711,6 +753,18 @@
       keyEl.classList.remove("hidden");
     } else {
       keyEl.classList.add("hidden");
+    }
+
+    const energy = appState.activeAnalysis?.energy_score ?? track.energy_score;
+    if (energyEl) {
+      const en = Number(energy);
+      if (Number.isFinite(en) && en >= 1 && en <= 10) {
+        energyEl.textContent = `⚡ E${en}`;
+        energyEl.className = `badge ${energyClass(en)}`;
+        energyEl.classList.remove("hidden");
+      } else {
+        energyEl.classList.add("hidden");
+      }
     }
 
     qPos.textContent = appState.queue.length > 1 ? `${appState.queueIndex + 1} / ${appState.queue.length}` : "";
@@ -1602,6 +1656,11 @@
       if (!isNaN(minB) && (!t.bpm || t.bpm < minB)) return false;
       if (!isNaN(maxB) && (!t.bpm || t.bpm > maxB)) return false;
       if (keyF && (t.camelot_key || "").toUpperCase() !== keyF) return false;
+      if (appState.looseEnergy && appState.looseEnergy.includes("-")) {
+        const [eMin, eMax] = appState.looseEnergy.split("-").map((v) => parseInt(v, 10));
+        const e = Number(t.energy_score);
+        if (!Number.isFinite(e) || e < eMin || e > eMax) return false;
+      }
       return true;
     });
   }
@@ -1615,6 +1674,13 @@
       <input class="input" id="loose-bmin" placeholder="BPM min" value="${esc(appState.looseBpmMin)}" style="width:76px;" />
       <input class="input" id="loose-bmax" placeholder="BPM max" value="${esc(appState.looseBpmMax)}" style="width:76px;" />
       <input class="input" id="loose-key" placeholder="Key (8A)" value="${esc(appState.looseKey)}" style="width:78px;" />
+      <select class="input" id="loose-energy" style="width:118px;">
+        <option value="" ${!appState.looseEnergy ? "selected" : ""}>Energy: Alle</option>
+        <option value="1-4" ${appState.looseEnergy === "1-4" ? "selected" : ""}>⚡ 1–4 Chill</option>
+        <option value="5-6" ${appState.looseEnergy === "5-6" ? "selected" : ""}>⚡ 5–6 Warm-Up</option>
+        <option value="7-8" ${appState.looseEnergy === "7-8" ? "selected" : ""}>⚡ 7–8 Club</option>
+        <option value="9-10" ${appState.looseEnergy === "9-10" ? "selected" : ""}>⚡ 9–10 Peak</option>
+      </select>
       <button class="btn btn-primary" id="btn-loose-dj">&#127911; Mix Selectie</button>
     `;
 
@@ -1623,6 +1689,7 @@
     document.getElementById("loose-bmin").oninput = (e) => { appState.looseBpmMin = e.target.value; repaint(); };
     document.getElementById("loose-bmax").oninput = (e) => { appState.looseBpmMax = e.target.value; repaint(); };
     document.getElementById("loose-key").oninput = (e) => { appState.looseKey = e.target.value; repaint(); };
+    document.getElementById("loose-energy").onchange = (e) => { appState.looseEnergy = e.target.value; repaint(); };
     document.getElementById("btn-loose-dj").onclick = async () => {
       const list = getFilteredLoose();
       if (!list.length) return;
@@ -1649,6 +1716,7 @@
       bpm: t.bpm || null,
       camelot_key: t.camelot_key || "",
       musical_key: t.musical_key || "",
+      energy_score: t.energy_score ?? null,
       loudness_lufs: t.loudness_lufs ?? null,
       replaygain_db: t.replaygain_db ?? null,
       beat_offset_sec: t.beat_offset_sec ?? null,
@@ -1691,6 +1759,7 @@
               <th>Artiest — Titel</th>
               <th style="width:90px;">BPM</th>
               <th style="width:76px;">Key</th>
+              <th style="width:74px;">Energy</th>
               <th style="width:86px;">Formaat</th>
               <th style="width:52px;">Radio</th>
             </tr>
@@ -1705,6 +1774,7 @@
                     <td><strong>${esc(t.artist)}</strong> — ${esc(t.title)}</td>
                     <td>${t.bpm ? `<span class="badge accent">${Math.round(t.bpm)}</span>` : `<span class="muted">—</span>`}</td>
                     <td>${t.camelot_key ? `<span class="badge purple">${esc(t.camelot_key)}</span>` : `<span class="muted">—</span>`}</td>
+                    <td>${t.energy_score ? renderEnergyBadge(t.energy_score) : `<span class="muted">—</span>`}</td>
                     <td class="muted">${esc(t.format || "")}</td>
                     <td><button class="q-mini-btn" data-loose-radio="${i}" title="Start Harmonische DJ Radio vanaf deze track">&#128251;</button></td>
                   </tr>
@@ -1745,12 +1815,20 @@
     titleEl.textContent = "Up Next & Live DJ Suggesties";
     subEl.textContent = `${upcoming.length} aankomend • ${appState.queue.length} totaal in wachtrij — herorden, skip of voeg live Camelot/BPM matches toe.`;
     actionsEl.innerHTML = `
+      <select class="input" id="sel-q-arc" style="width:162px;padding:4px 8px;font-size:0.78rem;" title="DJ Set Arc (Energy 1–10 verloop)">
+        <option value="auto" ${appState.setArc === "auto" ? "selected" : ""}>&#9878; Natural Flow</option>
+        <option value="warmup" ${appState.setArc === "warmup" ? "selected" : ""}>&#127749; Warm-Up (4&#8594;7)</option>
+        <option value="peak_time" ${appState.setArc === "peak_time" ? "selected" : ""}>&#128293; Peak-Time (8&#8594;10)</option>
+        <option value="wave" ${appState.setArc === "wave" ? "selected" : ""}>&#127754; Wave (5&#8594;9&#8594;6)</option>
+        <option value="afterhours" ${appState.setArc === "afterhours" ? "selected" : ""}>&#127769; Afterhours (6&#8594;3)</option>
+      </select>
       <button class="btn btn-sm" id="btn-q-radio">&#128251; DJ Radio</button>
       <button class="btn btn-sm" id="btn-q-autofill">+ Auto-Fill 3</button>
       <button class="btn btn-sm" id="btn-q-clear" ${upcoming.length ? "" : "disabled"}>Wis Up Next</button>
       <button class="btn btn-sm" id="btn-stop-all">&#9632; Stop</button>
     `;
 
+    document.getElementById("sel-q-arc").onchange = (e) => setDesktopSetArc(e.target.value);
     document.getElementById("btn-q-radio").onclick = () => {
       if (!cur) return startInfiniteAutoDj();
       startDjRadioFromTrack(
@@ -1758,6 +1836,7 @@
           ...cur,
           bpm: appState.activeAnalysis?.bpm || cur.bpm || null,
           camelot_key: appState.activeAnalysis?.camelot_key || cur.camelot_key || "",
+          energy_score: appState.activeAnalysis?.energy_score ?? cur.energy_score ?? null,
         },
         true
       );
@@ -1773,9 +1852,12 @@
             current_path: tail?.file_path || null,
             current_bpm: (tail === cur ? appState.activeAnalysis?.bpm : null) || tail?.bpm || null,
             current_camelot: (tail === cur ? appState.activeAnalysis?.camelot_key : null) || tail?.camelot_key || null,
+            current_energy: (tail === cur ? appState.activeAnalysis?.energy_score : null) ?? tail?.energy_score ?? null,
             last_artist: artistGuess || null,
             played_paths: played,
             count: 3,
+            set_arc: appState.setArc || "auto",
+            set_step: Math.max(0, appState.queue.length),
           },
         });
         const tracks = (res && res.tracks) || [];
@@ -1807,6 +1889,7 @@
 
     const curBpm = appState.activeAnalysis?.bpm || cur?.bpm;
     const curKey = appState.activeAnalysis?.camelot_key || cur?.camelot_key;
+    const curEnergy = appState.activeAnalysis?.energy_score ?? cur?.energy_score ?? null;
     const currentHtml = cur
       ? `
         <div class="q-item is-current">
@@ -1817,6 +1900,7 @@
               <span class="badge bp">NU ACTIEF</span>
               ${curBpm ? `<span class="badge accent">${Math.round(curBpm)} BPM</span>` : ""}
               ${curKey ? `<span class="badge purple">${esc(curKey)}</span>` : ""}
+              ${renderEnergyBadge(curEnergy)}
             </div>
           </div>
         </div>
@@ -1836,6 +1920,7 @@
                     ${isNext ? `<span class="badge accent">UP NEXT</span>` : ""}
                     ${t.bpm ? `<span>${Math.round(t.bpm)} BPM</span>` : ""}
                     ${t.camelot_key ? `<span class="badge purple">${esc(t.camelot_key)}</span>` : ""}
+                    ${renderEnergyBadge(t.energy_score)}
                     ${t.match_reason ? `<span>${esc(t.match_reason)}</span>` : ""}
                   </div>
                 </div>
@@ -1878,6 +1963,7 @@
                 <div class="q-item-sub">
                   ${s.bpm ? `<span class="badge accent">${Math.round(s.bpm)} BPM</span>` : ""}
                   ${s.camelot_key ? `<span class="badge purple">${esc(s.camelot_key)}</span>` : ""}
+                  ${renderEnergyBadge(s.energy_score)}
                   ${tags}
                 </div>
               </div>
@@ -2118,6 +2204,17 @@
           </div>
 
           <div class="field">
+            <label>DJ Set Arc (Auto-DJ Energy 1–10 verloop)</label>
+            <select class="input" id="sel-set-arc" style="width:100%;">
+              <option value="auto" ${appState.setArc === "auto" ? "selected" : ""}>⚖️ Natural Flow (soepele ±1 overgangen)</option>
+              <option value="warmup" ${appState.setArc === "warmup" ? "selected" : ""}>🌅 Warm-Up (opbouw van E4 → E7)</option>
+              <option value="peak_time" ${appState.setArc === "peak_time" ? "selected" : ""}>🔥 Peak-Time (constante club-energie E8–E10)</option>
+              <option value="wave" ${appState.setArc === "wave" ? "selected" : ""}>🌊 Wave (festival-golf E5 → E9 → E6 → E10)</option>
+              <option value="afterhours" ${appState.setArc === "afterhours" ? "selected" : ""}>🌙 Afterhours (rustig afbouwen E6 → E3)</option>
+            </select>
+          </div>
+
+          <div class="field">
             <label>ReplayGain (EBU R128 met -1.0 dBTP bescherming)</label>
             <select class="input" id="sel-rg" style="width:100%;">
               <option value="off" ${s.replay_gain === "off" ? "selected" : ""}>Uit</option>
@@ -2173,6 +2270,7 @@
     document.getElementById("sel-mode").onchange = (e) => syncAudioSettings({ mode: e.target.value });
     document.getElementById("sel-style").onchange = (e) => syncAudioSettings({ automix_style: e.target.value });
     document.getElementById("sel-beats").onchange = (e) => syncAudioSettings({ automix_beats: parseInt(e.target.value, 10) });
+    document.getElementById("sel-set-arc").onchange = (e) => setDesktopSetArc(e.target.value);
     document.getElementById("sel-rg").onchange = (e) => syncAudioSettings({ replay_gain: e.target.value });
     document.getElementById("chk-crossfeed").onchange = (e) => syncAudioSettings({ crossfeed: e.target.checked });
     document.getElementById("chk-autodj").onchange = (e) => syncAudioSettings({ auto_dj: e.target.checked });

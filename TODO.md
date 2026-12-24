@@ -3,7 +3,6 @@
 ## Upcoming Features (To-Do)
 
 ### 🎧 Live DJ & Mixing Experience
-- [ ] **Energy Score (1–10) & DJ Set Arc:** Automatic energy level per track (like Mixed In Key) + configurable set progression for Auto-DJ (*Warm-Up*, *Peak-Time*, *Wave*, *Afterhours*).
 - [ ] **Live Mix Recording (`🔴 Rec Mix` + `.cue` Tracklist):** Record an Auto-DJ session as a continuous mix with automatic `.cue` timestamps for playback in the car or Plexamp.
 
 ### 🎵 Library, Export & Controls
@@ -12,6 +11,12 @@
 
 ### 💻 Windows Desktop Player (Hybrid "Plex + Plexamp" Model)
 - [ ] **Phase 3 — Expandable Dual-Deck DJ Mode & Hardware:** Switch with 1 click from listening player to full Dual-Deck DJ view (stacked waveforms, EQ/faders), 4-channel **Master + Headphone Cue** routing, and **USB-MIDI** controller support (including a ready-to-use mapping for Pioneer/AlphaTheta **DDJ-FLX4**).
+
+## Completed in v2.14.0
+- [x] **Energy Score (1–10) & DJ Set Arc (`models.py`, `database.py`, `audio_analyzer.py`, `loose_tracks.py`, `album_inspector.py`, `main.py`, `app.js`, `audio_engine.js`, `desktop/ui/`):**
+  - Added `energy_score` (`1..10`, Mixed In Key-style electronic energy rating computed from BPM drive, gated LUFS loudness density, waveform body/drop envelope, and kick-drum transient punch / AI drop structure) with safe in-place SQLite migration (`ALTER TABLE`) and instant zero-disk-I/O startup backfill (`backfill_missing_energy_scores`) for all previously analyzed tracks.
+  - Added 5 configurable **DJ Set Arc** progressions (`⚖️ Natural Flow`, `🌅 Warm-Up`, `🔥 Peak-Time`, `🌊 Wave`, `🌙 Afterhours`) directly into `/api/audio/automix/pick` and `/api/audio/automix/suggest` — shaping both opener selection and track-to-track energy/BPM trajectories alongside Camelot Key harmony and the DJ Transition Brain.
+  - Added color-coded **`⚡ E1–E10`** energy badges across the Player Bar, Loose Tracks table (with a quick **Energy Filter**: Chill / Warm-Up / Club / Peak), Album Track Drawer, Up Next Queue, and Live DJ Suggestions, plus live Set Arc switchers in both **Web UI** and **Desktop Player**.
 
 ## Completed in v2.13.0
 - [x] **Dual-Deck Stacked Waveforms during Transitions (`audio_engine.js`, `app.js`, `index.html`, `styles.css`, `desktop/src-tauri/src/audio/`, `desktop/ui/`):**

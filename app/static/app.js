@@ -122,6 +122,7 @@ const playerState = {
   bpm: null,
   camelotKey: "",
   musicalKey: "",
+  energyScore: null,
   isTranscode: null,
   cutoffKhz: null,
   loudnessLufs: null,
@@ -373,6 +374,7 @@ async function _loadCurrentQueueTrack() {
   playerState.bpm = track.bpm || null;
   playerState.camelotKey = track.camelot_key || "";
   playerState.musicalKey = track.musical_key || "";
+  playerState.energyScore = track.energy_score ?? null;
   playerState.isTranscode = track.is_transcode ?? null;
   playerState.cutoffKhz = null;
   playerState.loudnessLufs = track.loudness_lufs ?? null;
@@ -448,6 +450,7 @@ async function _loadCurrentQueueTrack() {
     playerState.bpm = data.bpm;
     playerState.camelotKey = data.camelot_key || "";
     playerState.musicalKey = data.musical_key || "";
+    playerState.energyScore = data.energy_score ?? null;
     playerState.isTranscode = data.is_transcode ?? null;
     playerState.cutoffKhz = data.cutoff_khz ?? null;
     playerState.loudnessLufs = data.loudness_lufs ?? null;
@@ -462,6 +465,7 @@ async function _loadCurrentQueueTrack() {
     playerState.aiAnalyzed = Boolean(data.ai_analyzed);
     track.bpm = data.bpm;
     track.camelot_key = data.camelot_key || "";
+    track.energy_score = data.energy_score ?? null;
     track.is_transcode = data.is_transcode ?? null;
     track.replaygain_db = data.replaygain_db ?? null;
     track.loudness_lufs = data.loudness_lufs ?? null;
@@ -492,6 +496,7 @@ async function _loadCurrentQueueTrack() {
         const parts = [];
         if (data.bpm) parts.push(`<span class="badge badge-downloading">${esc(data.bpm)}</span>`);
         if (data.camelot_key) parts.push(`<span class="badge badge-unmixed" title="${esc(data.musical_key || "")}">${esc(data.camelot_key)}</span>`);
+        if (data.energy_score) parts.push(renderEnergyBadge(data.energy_score));
         if (parts.length) cell.innerHTML = parts.join(" ");
       }
     });
@@ -502,9 +507,54 @@ async function _loadCurrentQueueTrack() {
   }
 }
 
+function _energyClass(score) {
+  const n = Number(score);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n <= 3) return "e-low";
+  if (n <= 5) return "e-warm";
+  if (n <= 7) return "e-mid";
+  if (n <= 9) return "e-high";
+  return "e-max";
+}
+
+function _energyTitle(score) {
+  const n = Number(score);
+  if (n <= 3) return `Energy ${n}/10 — Chill / Ambient / Afterhours`;
+  if (n <= 5) return `Energy ${n}/10 — Warm-Up / Deep Groove`;
+  if (n <= 7) return `Energy ${n}/10 — Driving Progressive / Club`;
+  if (n <= 9) return `Energy ${n}/10 — Peak-Time / Uplifting`;
+  return `Energy ${n}/10 — Full-Throttle Peak Banger`;
+}
+
+function renderEnergyBadge(score, compact = false) {
+  const n = Number(score);
+  if (!Number.isFinite(n) || n < 1 || n > 10) return "";
+  const style = compact ? ` style="font-size:0.65rem;padding:1px 5px;"` : "";
+  return `<span class="badge badge-energy ${_energyClass(n)}"${style} title="${esc(_energyTitle(n))}">&#9889; E${n}</span>`;
+}
+
+function _getActiveSetArc() {
+  return (window.CompilarrEngine && window.CompilarrEngine.settings && window.CompilarrEngine.settings.setArc) || "auto";
+}
+
+function setDjSetArc(arc) {
+  if (window.CompilarrEngine) {
+    window.CompilarrEngine.updateSettings({ setArc: arc || "auto" });
+  }
+  const sel = document.getElementById("queue-arc-select");
+  if (sel) sel.value = arc || "auto";
+  playerState.djSuggestionsSeedKey = "";
+  if (playerState.dspDrawerOpen) renderDspDrawer();
+  if (playerState.queueDrawerOpen) {
+    renderQueueDrawer();
+    refreshDjSuggestions(false);
+  }
+}
+
 function _updatePlayerAnalysisBadges() {
   const bpmEl = document.getElementById("player-bpm-badge");
   const keyEl = document.getElementById("player-key-badge");
+  const energyEl = document.getElementById("player-energy-badge");
   const trEl = document.getElementById("player-transcode-badge");
 
   if (bpmEl) {
@@ -527,6 +577,18 @@ function _updatePlayerAnalysisBadges() {
       keyEl.style.display = "inline-flex";
     } else {
       keyEl.style.display = "none";
+    }
+  }
+
+  if (energyEl) {
+    const e = Number(playerState.energyScore);
+    if (Number.isFinite(e) && e >= 1 && e <= 10) {
+      energyEl.textContent = `⚡ E${e}`;
+      energyEl.className = `badge badge-energy ${_energyClass(e)}`;
+      energyEl.title = _energyTitle(e);
+      energyEl.style.display = "inline-flex";
+    } else {
+      energyEl.style.display = "none";
     }
   }
 
@@ -1164,6 +1226,7 @@ function initWaveformPlayerEvents() {
         playerState.bpm = promotedMeta.bpm ?? tr.bpm ?? null;
         playerState.camelotKey = promotedMeta.camelot_key || tr.camelot_key || "";
         playerState.musicalKey = promotedMeta.musical_key || tr.musical_key || "";
+        playerState.energyScore = promotedMeta.energy_score ?? tr.energy_score ?? null;
         playerState.isTranscode = promotedMeta.is_transcode ?? tr.is_transcode ?? null;
         playerState.cutoffKhz = promotedMeta.cutoff_khz ?? null;
         playerState.loudnessLufs = promotedMeta.loudness_lufs ?? null;
@@ -1510,9 +1573,12 @@ async function _fetchAutoDjNextTrack() {
         current_path: cur?.file_path || null,
         current_bpm: playerState.bpm || cur?.bpm || null,
         current_camelot: playerState.camelotKey || cur?.camelot_key || null,
+        current_energy: playerState.energyScore ?? cur?.energy_score ?? null,
         last_artist: artistGuess || null,
         played_paths: played,
         count: 1,
+        set_arc: _getActiveSetArc(),
+        set_step: Math.max(0, playerState.queue.length),
       }),
     });
     if (res && Array.isArray(res.tracks) && res.tracks.length > 0) {
@@ -1537,6 +1603,8 @@ async function startInfiniteAutoDj() {
       body: JSON.stringify({
         played_paths: [],
         count: 6,
+        set_arc: _getActiveSetArc(),
+        set_step: 0,
       }),
     });
     const tracks = (res && res.tracks) || [];
@@ -1671,7 +1739,10 @@ async function refreshDjSuggestions(shuffleVariety = false) {
   const isCurrentAnchor = anchor && anchor === playerState.queue[playerState.index];
   const anchorBpm = isCurrentAnchor ? (playerState.bpm || anchor?.bpm || null) : (anchor?.bpm || null);
   const anchorKey = isCurrentAnchor ? (playerState.camelotKey || anchor?.camelot_key || null) : (anchor?.camelot_key || null);
-  const seedKey = `${anchor?.file_path || ""}|${anchorBpm || ""}|${anchorKey || ""}|${playerState.djSuggestAnchor}|${playerState.queue.length}`;
+  const anchorEnergy = isCurrentAnchor ? (playerState.energyScore ?? anchor?.energy_score ?? null) : (anchor?.energy_score ?? null);
+  const activeArc = _getActiveSetArc();
+  const suggestStep = playerState.djSuggestAnchor === "tail" ? Math.max(0, playerState.queue.length) : Math.max(0, playerState.index + 1);
+  const seedKey = `${anchor?.file_path || ""}|${anchorBpm || ""}|${anchorKey || ""}|${anchorEnergy ?? ""}|${activeArc}|${playerState.djSuggestAnchor}|${playerState.queue.length}`;
 
   if (!shuffleVariety && seedKey === playerState.djSuggestionsSeedKey && playerState.djSuggestions.length > 0) {
     return;
@@ -1698,10 +1769,13 @@ async function refreshDjSuggestions(shuffleVariety = false) {
         current_path: anchor?.file_path || null,
         current_bpm: anchorBpm,
         current_camelot: anchorKey,
+        current_energy: anchorEnergy,
         last_artist: artistGuess || null,
         exclude_paths: Array.from(excludeSet).slice(-350),
         limit: 5,
         shuffle_variety: Boolean(shuffleVariety),
+        set_arc: activeArc,
+        set_step: suggestStep,
       }),
     });
     playerState.djSuggestions = (res && Array.isArray(res.suggestions)) ? res.suggestions : [];
@@ -1789,9 +1863,12 @@ async function queueAutoFillMore(count = 3) {
         current_path: tail?.file_path || null,
         current_bpm: (tail === playerState.queue[playerState.index] ? playerState.bpm : null) || tail?.bpm || null,
         current_camelot: (tail === playerState.queue[playerState.index] ? playerState.camelotKey : null) || tail?.camelot_key || null,
+        current_energy: (tail === playerState.queue[playerState.index] ? playerState.energyScore : null) ?? tail?.energy_score ?? null,
         last_artist: artistGuess || null,
         played_paths: played,
         count,
+        set_arc: _getActiveSetArc(),
+        set_step: Math.max(0, playerState.queue.length),
       }),
     });
     const tracks = (res && res.tracks) || [];
@@ -1832,6 +1909,7 @@ function queueInsertSuggestion(sugIdx, position = "next") {
     bpm: sug.bpm || null,
     camelot_key: sug.camelot_key || "",
     musical_key: sug.musical_key || "",
+    energy_score: sug.energy_score ?? null,
     is_transcode: sug.is_transcode ?? null,
     loudness_lufs: sug.loudness_lufs ?? null,
     replaygain_db: sug.replaygain_db ?? null,
@@ -1930,9 +2008,12 @@ async function startDjRadioFromTrack(seedTrack, options = {}) {
         current_path: seedTrack.file_path,
         current_bpm: seedTrack.bpm || null,
         current_camelot: seedTrack.camelot_key || null,
+        current_energy: seedTrack.energy_score ?? null,
         last_artist: artistGuess || null,
         played_paths: [seedTrack.file_path],
         count: 5,
+        set_arc: _getActiveSetArc(),
+        set_step: keepPlayingCurrent ? Math.max(0, playerState.index + 1) : 1,
       }),
     });
     const followUps = (res && res.tracks) || [];
@@ -1993,6 +2074,7 @@ function startDjRadioFromLoose(idx) {
     bpm: t.bpm || null,
     camelot_key: t.camelot_key || "",
     musical_key: t.musical_key || "",
+    energy_score: t.energy_score ?? null,
     is_transcode: t.is_transcode ?? null,
     loudness_lufs: t.loudness_lufs ?? null,
     replaygain_db: t.replaygain_db ?? null,
@@ -2019,6 +2101,7 @@ function startDjRadioFromCurrent() {
       ...cur,
       bpm: playerState.bpm || cur.bpm || null,
       camelot_key: playerState.camelotKey || cur.camelot_key || "",
+      energy_score: playerState.energyScore ?? cur.energy_score ?? null,
     },
     { keepPlayingCurrent: true }
   );
@@ -2038,12 +2121,16 @@ function renderQueueDrawer() {
     summaryEl.textContent = `${upcoming.length} upcoming${history.length ? ` • ${history.length} played` : ""}${autoOn ? " • Auto-DJ ON" : ""}`;
   }
 
+  const arcSel = document.getElementById("queue-arc-select");
+  if (arcSel) arcSel.value = _getActiveSetArc();
+
   const clearBtn = document.getElementById("queue-clear-btn");
   if (clearBtn) clearBtn.disabled = upcoming.length === 0;
 
   // Build Left Column: Current + Up Next Queue
   const curBpm = playerState.bpm || cur?.bpm;
   const curKey = playerState.camelotKey || cur?.camelot_key;
+  const curEnergy = playerState.energyScore ?? cur?.energy_score ?? null;
   const currentRowHtml = cur
     ? `
       <div class="queue-row is-current">
@@ -2054,6 +2141,7 @@ function renderQueueDrawer() {
             <span class="badge badge-imported" style="font-size:0.65rem;padding:1px 5px;">NOW PLAYING</span>
             ${curBpm ? `<span class="badge badge-downloading" style="font-size:0.66rem;padding:1px 5px;">${Math.round(curBpm)} BPM</span>` : ""}
             ${curKey ? `<span class="badge badge-unmixed" style="font-size:0.66rem;padding:1px 5px;">${esc(curKey)}</span>` : ""}
+            ${renderEnergyBadge(curEnergy, true)}
             ${playerState.aiAnalyzed || cur.ai_analyzed ? `<span title="AI TrackSense mapped">&#129504;</span>` : ""}
           </div>
         </div>
@@ -2087,6 +2175,7 @@ function renderQueueDrawer() {
                   ${isImmediateNext ? `<span class="badge badge-downloading" style="font-size:0.64rem;padding:1px 5px;">UP NEXT</span>` : ""}
                   ${t.bpm ? `<span>${Math.round(t.bpm)} BPM</span>` : ""}
                   ${t.camelot_key ? `<span class="badge badge-unmixed" style="font-size:0.65rem;padding:1px 5px;">${esc(t.camelot_key)}</span>` : ""}
+                  ${renderEnergyBadge(t.energy_score, true)}
                   ${t.ai_analyzed ? `<span title="AI Cues">&#129504;</span>` : ""}
                   ${t.match_reason ? `<span class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:210px;" title="${esc(t.match_reason)}">${esc(t.match_reason)}</span>` : ""}
                 </div>
@@ -2162,6 +2251,7 @@ function renderQueueDrawer() {
               <div class="queue-row-sub" style="margin-top:4px;">
                 ${s.bpm ? `<span class="badge badge-downloading" style="font-size:0.65rem;padding:1px 5px;">${Math.round(s.bpm)} BPM</span>` : ""}
                 ${s.camelot_key ? `<span class="badge badge-unmixed" style="font-size:0.65rem;padding:1px 5px;">${esc(s.camelot_key)}</span>` : ""}
+                ${renderEnergyBadge(s.energy_score, true)}
                 ${tags}
               </div>
             </div>
@@ -2575,6 +2665,14 @@ function renderDspDrawer() {
             <span>Smart Beat-Active Mix-In / Mix-Out cue points</span>
             <input type="checkbox" ${s.smartCues ? "checked" : ""} onchange="setAudioSetting('smartCues', this.checked)" />
           </label>
+          <div class="dsp-toggle-row" style="margin-top:8px;"><span>DJ Set Arc (Energy 1–10 Progression)</span></div>
+          <div class="pill-group">
+            <button class="pill-btn ${(s.setArc || "auto") === "auto" ? "active" : ""}" onclick="setDjSetArc('auto')" title="Balanced natural energy flow (±1 around current track)">&#9878; Natural</button>
+            <button class="pill-btn ${s.setArc === "warmup" ? "active" : ""}" onclick="setDjSetArc('warmup')" title="Gradual build from deep warm-up (E4) to driving club groove (E7)">&#127749; Warm-Up</button>
+            <button class="pill-btn ${s.setArc === "peak_time" ? "active" : ""}" onclick="setDjSetArc('peak_time')" title="High-energy club &amp; festival bangers (E8–E10)">&#128293; Peak-Time</button>
+            <button class="pill-btn ${s.setArc === "wave" ? "active" : ""}" onclick="setDjSetArc('wave')" title="Festival rollercoaster: climbs to E9 peak, melodic E5 breather, then climax">&#127754; Wave</button>
+            <button class="pill-btn ${s.setArc === "afterhours" ? "active" : ""}" onclick="setDjSetArc('afterhours')" title="Smooth late-night wind-down from E6 toward deep E3–E4 grooves">&#127769; Afterhours</button>
+          </div>
         </div>
 
         <div class="dsp-card">
@@ -3610,6 +3708,7 @@ function renderTrackDrawerContent(bodyEl, data, seriesId, entryKind) {
         bpm: t.bpm || null,
         camelot_key: t.camelot_key || "",
         musical_key: t.musical_key || "",
+        energy_score: t.energy_score ?? null,
         is_transcode: t.is_transcode ?? null,
         is_mixed_album: trackIsMixed,
       });
@@ -3679,6 +3778,7 @@ function renderTrackDrawerContent(bodyEl, data, seriesId, entryKind) {
                   <td data-bpm-path="${esc(t.file_path || "")}">
                     ${t.bpm ? `<span class="badge badge-downloading">${esc(t.bpm)}</span>` : `<span class="muted">—</span>`}
                     ${t.camelot_key ? ` <span class="badge badge-unmixed" title="${esc(t.musical_key || "")}">${esc(t.camelot_key)}</span>` : ""}
+                    ${t.energy_score ? ` ${renderEnergyBadge(t.energy_score)}` : ""}
                   </td>
                   <td>
                     ${t.format ? `<span class="chip">${esc(t.format)}</span>` : "—"}
@@ -5283,6 +5383,13 @@ async function renderLooseTracks(forceReload = false) {
           <input type="number" id="loose-bpm-min" placeholder="BPM min" style="width:94px;" title="Filter minimum BPM (e.g. 136)" />
           <input type="number" id="loose-bpm-max" placeholder="BPM max" style="width:94px;" title="Filter maximum BPM (e.g. 142)" />
           <input type="text" id="loose-key-filter" placeholder="Key (8A)" style="width:96px;" title="Filter Camelot Key (e.g. 8A, 11B)" />
+          <select id="loose-energy-filter" style="width:128px;" title="Filter by Mixed In Key-style Energy Score (1–10)">
+            <option value="">Energy: All</option>
+            <option value="1-4">⚡ 1–4 Chill</option>
+            <option value="5-6">⚡ 5–6 Warm-Up</option>
+            <option value="7-8">⚡ 7–8 Club</option>
+            <option value="9-10">⚡ 9–10 Peak</option>
+          </select>
           <span id="loose-active-filter-chip"></span>
         </div>
 
@@ -5312,6 +5419,7 @@ async function renderLooseTracks(forceReload = false) {
   document.getElementById("loose-bpm-min").addEventListener("input", () => paintLooseTable(false));
   document.getElementById("loose-bpm-max").addEventListener("input", () => paintLooseTable(false));
   document.getElementById("loose-key-filter").addEventListener("input", () => paintLooseTable(false));
+  document.getElementById("loose-energy-filter").addEventListener("change", () => paintLooseTable(false));
   refreshLooseReportUI(false);
   pollLooseFingerprintStatus();
   pollLooseAnalysisStatus();
@@ -5440,6 +5548,14 @@ function _getFilteredLooseTracks() {
         (t.camelot_key || "").toLowerCase().includes(keyFilter) ||
         (t.musical_key || "").toLowerCase().includes(keyFilter)
     );
+  }
+  const energyRange = document.getElementById("loose-energy-filter")?.value || "";
+  if (energyRange && energyRange.includes("-")) {
+    const [eMin, eMax] = energyRange.split("-").map((v) => parseInt(v, 10));
+    list = list.filter((t) => {
+      const e = Number(t.energy_score);
+      return Number.isFinite(e) && e >= eMin && e <= eMax;
+    });
   }
   return list;
 }
@@ -6014,6 +6130,7 @@ function startHarmonicDjMix() {
     bpm: t.bpm || null,
     camelot_key: t.camelot_key || "",
     musical_key: t.musical_key || "",
+    energy_score: t.energy_score ?? null,
     is_transcode: t.is_transcode ?? null,
     loudness_lufs: t.loudness_lufs ?? null,
     replaygain_db: t.replaygain_db ?? null,
@@ -6054,6 +6171,7 @@ function playLooseTrackAt(idx) {
           bpm: clicked.bpm || null,
           camelot_key: clicked.camelot_key || "",
           musical_key: clicked.musical_key || "",
+          energy_score: clicked.energy_score ?? null,
           is_transcode: clicked.is_transcode ?? null,
           loudness_lufs: clicked.loudness_lufs ?? null,
           replaygain_db: clicked.replaygain_db ?? null,
@@ -6076,6 +6194,7 @@ function playLooseTrackAt(idx) {
     bpm: t.bpm || null,
     camelot_key: t.camelot_key || "",
     musical_key: t.musical_key || "",
+    energy_score: t.energy_score ?? null,
     is_transcode: t.is_transcode ?? null,
     loudness_lufs: t.loudness_lufs ?? null,
     replaygain_db: t.replaygain_db ?? null,
@@ -6118,7 +6237,7 @@ function paintLooseTable(preserveScroll = false, savedY = 0) {
           <th>Status</th>
           <th>Play</th>
           <th>Artist &amp; Title</th>
-          <th>BPM / Key</th>
+          <th>BPM / Key / Energy</th>
           <th>Format &amp; Tech</th>
           <th>Length</th>
           <th>Size</th>
@@ -6205,6 +6324,7 @@ function paintLooseTable(preserveScroll = false, savedY = 0) {
                 <td style="white-space:nowrap;">
                   ${t.bpm ? `<span class="badge badge-downloading">${esc(t.bpm)}</span>` : `<span class="muted">—</span>`}
                   ${t.camelot_key ? ` <span class="badge badge-unmixed" title="${esc(t.musical_key || "")}">${esc(t.camelot_key)}</span>` : ""}
+                  ${t.energy_score ? ` ${renderEnergyBadge(t.energy_score)}` : ""}
                   ${t.cue_source === "manual" ? ` <span title="Manual Mix-In / Mix-Out cues saved" style="font-size:0.78rem;">&#9995;</span>` : t.ai_analyzed ? ` <span title="AI Music Structure &amp; Downbeats mapped (allin1)" style="font-size:0.78rem;">&#129504;</span>` : t.cue_source === "dj_tag" ? ` <span title="Rekordbox / Serato DJ cues imported" style="font-size:0.78rem;">&#127991;</span>` : ""}
                 </td>
                 <td>

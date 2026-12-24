@@ -250,6 +250,7 @@ class AudioAnalysisCache(Base):
     loudness_lufs: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     replaygain_db: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     true_peak_db: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    energy_score: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # 1..10 (Mixed In Key style)
     beat_offset_sec: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     mix_in_sec: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     mix_out_sec: Mapped[Optional[float]] = mapped_column(Float, nullable=True)

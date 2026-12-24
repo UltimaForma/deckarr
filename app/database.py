@@ -172,6 +172,8 @@ def _migrate_v1_to_v1_1() -> None:
                 conn.execute(text("ALTER TABLE audio_analysis_cache ADD COLUMN replaygain_db FLOAT"))
             if "true_peak_db" not in aa_cols:
                 conn.execute(text("ALTER TABLE audio_analysis_cache ADD COLUMN true_peak_db FLOAT"))
+            if "energy_score" not in aa_cols:
+                conn.execute(text("ALTER TABLE audio_analysis_cache ADD COLUMN energy_score INTEGER"))
             if "beat_offset_sec" not in aa_cols:
                 conn.execute(text("ALTER TABLE audio_analysis_cache ADD COLUMN beat_offset_sec FLOAT"))
             if "mix_in_sec" not in aa_cols:

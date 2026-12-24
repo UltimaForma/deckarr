@@ -8,9 +8,9 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Deckarr" />
-  <link rel="manifest" href="/manifest.webmanifest?v=2.13.0" />
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2.13.0" />
-  <link rel="apple-touch-icon" href="/static/icon-192.png?v=2.13.0" />
+  <link rel="manifest" href="/manifest.webmanifest?v=2.14.0" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2.14.0" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png?v=2.14.0" />
   <script>
     (function () {
       try {
@@ -22,7 +22,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=2.13.0" />
+  <link rel="stylesheet" href="/static/styles.css?v=2.14.0" />
 </head>
 <body>
   <div class="app-shell">
@@ -142,7 +142,7 @@
           <span>Indexers / Clients</span>
           <strong id="stat-stack">0 / 0</strong>
         </div>
-        <div class="version-line" id="app-version">v2.13.0</div>
+        <div class="version-line" id="app-version">v2.14.0</div>
       </div>
     </aside>
 
@@ -204,6 +204,13 @@
         <span class="muted" id="queue-drawer-summary" style="font-size:0.78rem;"></span>
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <select id="queue-arc-select" class="queue-arc-select" onchange="setDjSetArc(this.value)" title="DJ Set Arc — controls how Auto-DJ &amp; Live Suggestions progress energy (1–10)">
+          <option value="auto">&#9878; Natural Flow</option>
+          <option value="warmup">&#127749; Warm-Up (4&#8594;7)</option>
+          <option value="peak_time">&#128293; Peak-Time (8&#8594;10)</option>
+          <option value="wave">&#127754; Wave (5&#8594;9&#8594;6)</option>
+          <option value="afterhours">&#127769; Afterhours (6&#8594;3)</option>
+        </select>
         <button class="btn btn-sm" id="queue-radio-cur-btn" onclick="startDjRadioFromCurrent()" title="Start a harmonic Auto-DJ Radio set seeded from the currently playing track">&#128251; DJ Radio</button>
         <button class="btn btn-sm" id="queue-autofill-btn" onclick="queueAutoFillMore(3)" title="Append 3 harmonically matched Auto-DJ tracks to the queue">+ Auto-Fill 3</button>
         <button class="btn btn-sm" id="queue-clear-btn" onclick="queueClearUpcoming()" title="Clear all upcoming tracks after the current track">Clear Up Next</button>
@@ -278,6 +285,7 @@
           <div class="player-sub">
             <span class="badge badge-downloading" id="player-bpm-badge">— BPM</span>
             <span class="badge badge-unmixed" id="player-key-badge" style="display:none;"></span>
+            <span class="badge" id="player-energy-badge" style="display:none;"></span>
             <span class="badge" id="player-transcode-badge" style="display:none;"></span>
             <span class="chip" id="player-format-badge" style="display:none;"></span>
             <span class="muted" id="player-queue-pos"></span>
@@ -318,8 +326,8 @@
   <!-- Toast notifications -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="/static/audio_engine.js?v=2.13.0"></script>
-  <script src="/static/app.js?v=2.13.0"></script>
+  <script src="/static/audio_engine.js?v=2.14.0"></script>
+  <script src="/static/app.js?v=2.14.0"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", function () {

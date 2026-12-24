@@ -531,6 +531,7 @@ def scan_loose_tracks_and_duplicates(
             AudioAnalysisCache.cutoff_khz,
             AudioAnalysisCache.loudness_lufs,
             AudioAnalysisCache.replaygain_db,
+            AudioAnalysisCache.energy_score,
             AudioAnalysisCache.beat_offset_sec,
             AudioAnalysisCache.mix_in_sec,
             AudioAnalysisCache.mix_out_sec,
@@ -555,6 +556,7 @@ def scan_loose_tracks_and_duplicates(
         tr["cutoff_khz"] = a.cutoff_khz if a else None
         tr["loudness_lufs"] = a.loudness_lufs if a else None
         tr["replaygain_db"] = a.replaygain_db if a else None
+        tr["energy_score"] = a.energy_score if a else None
         tr["beat_offset_sec"] = a.beat_offset_sec if a else None
         tr["mix_in_sec"] = a.mix_in_sec if a else None
         tr["mix_out_sec"] = a.mix_out_sec if a else None
@@ -1498,6 +1500,8 @@ def _migrate_analysis_row_safely(
             existing_target.loudness_lufs = old_row.loudness_lufs
             existing_target.replaygain_db = old_row.replaygain_db
             existing_target.true_peak_db = old_row.true_peak_db
+        if old_row.energy_score is not None and existing_target.energy_score is None:
+            existing_target.energy_score = old_row.energy_score
         if old_row.is_transcode is not None and existing_target.is_transcode is None:
             existing_target.is_transcode = old_row.is_transcode
             existing_target.cutoff_khz = old_row.cutoff_khz

@@ -1142,3 +1142,11 @@ body.dj-mixing-active .toast-container {
   border-color: rgba(129, 140, 248, 0.55);
 }
 #waveform-b-canvas { width: 100%; height: 100%; display: block; }
+
+/* Energy Score Badges (1..10) */
+.badge.e-low { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
+.badge.e-warm { background: rgba(20, 184, 166, 0.16); color: #5eead4; border: 1px solid rgba(20, 184, 166, 0.4); }
+.badge.e-mid { background: rgba(139, 92, 246, 0.18); color: #c4b5fd; border: 1px solid rgba(139, 92, 246, 0.42); }
+.badge.e-high { background: rgba(245, 158, 11, 0.2); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.48); }
+.badge.e-max { background: rgba(244, 63, 94, 0.22); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.52); }
+.sug-tag.energy { color: #fcd34d; border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); font-weight: 600; }
