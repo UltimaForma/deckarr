@@ -8,9 +8,9 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Deckarr" />
-  <link rel="manifest" href="/manifest.webmanifest?v=2.12.0" />
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2.12.0" />
-  <link rel="apple-touch-icon" href="/static/icon-192.png?v=2.12.0" />
+  <link rel="manifest" href="/manifest.webmanifest?v=2.13.0" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2.13.0" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png?v=2.13.0" />
   <script>
     (function () {
       try {
@@ -22,7 +22,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=2.12.0" />
+  <link rel="stylesheet" href="/static/styles.css?v=2.13.0" />
 </head>
 <body>
   <div class="app-shell">
@@ -142,7 +142,7 @@
           <span>Indexers / Clients</span>
           <strong id="stat-stack">0 / 0</strong>
         </div>
-        <div class="version-line" id="app-version">v2.12.0</div>
+        <div class="version-line" id="app-version">v2.13.0</div>
       </div>
     </aside>
 
@@ -227,6 +227,45 @@
       <span class="player-time" id="player-time-tot">0:00</span>
     </div>
 
+    <!-- Dual-Deck Stacked Deck B Waveform & Live DJ Automation Strip (visible during transitions) -->
+    <div class="dj-stacked-deck-b hidden" id="dj-stacked-deck-b">
+      <div class="dj-auto-strip">
+        <div class="dj-auto-left">
+          <span class="dj-auto-style-pill" id="dj-auto-style-pill">&#127899; BASS-SWAP</span>
+          <span class="dj-auto-next-title" id="dj-auto-next-title">Deck B</span>
+          <span class="dj-auto-next-meta" id="dj-auto-next-meta"></span>
+        </div>
+        <div class="dj-auto-center">
+          <div class="dj-auto-timeline">
+            <div class="dj-auto-progress" id="dj-auto-progress"></div>
+            <div class="dj-auto-swap-tick" id="dj-auto-swap-tick" title="Bar-1 Bass-Drop point"></div>
+          </div>
+          <span class="dj-auto-countdown" id="dj-auto-countdown">Syncing...</span>
+        </div>
+        <div class="dj-auto-meters">
+          <div class="dj-deck-meter" title="Deck A live fader &amp; bass level">
+            <span class="dj-deck-tag tag-a">A</span>
+            <div class="dj-mbar" title="Deck A Volume"><div class="dj-mfill vol-a" id="dj-m-vol-a"></div></div>
+            <div class="dj-mbar" title="Deck A Bass"><div class="dj-mfill bass-a" id="dj-m-bass-a"></div></div>
+            <span class="dj-fx-chip hidden" id="dj-fx-a"></span>
+          </div>
+          <div class="dj-deck-meter" title="Deck B live fader &amp; bass level">
+            <span class="dj-deck-tag tag-b">B</span>
+            <div class="dj-mbar" title="Deck B Volume"><div class="dj-mfill vol-b" id="dj-m-vol-b"></div></div>
+            <div class="dj-mbar" title="Deck B Bass"><div class="dj-mfill bass-b" id="dj-m-bass-b"></div></div>
+            <span class="dj-fx-chip hidden" id="dj-fx-b"></span>
+          </div>
+        </div>
+      </div>
+      <div class="player-wave-row deck-b-row">
+        <span class="player-time" id="player-b-time-cur">0:00</span>
+        <div class="waveform-wrap waveform-wrap-b" id="waveform-b-wrap" title="Deck B — Incoming track TrackSense waveform">
+          <canvas id="waveform-b-canvas"></canvas>
+        </div>
+        <span class="player-time" id="player-b-time-tot">0:00</span>
+      </div>
+    </div>
+
     <div class="player-controls-row">
       <div class="player-left">
         <div class="player-transport">
@@ -279,8 +318,8 @@
   <!-- Toast notifications -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="/static/audio_engine.js?v=2.12.0"></script>
-  <script src="/static/app.js?v=2.12.0"></script>
+  <script src="/static/audio_engine.js?v=2.13.0"></script>
+  <script src="/static/app.js?v=2.13.0"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", function () {

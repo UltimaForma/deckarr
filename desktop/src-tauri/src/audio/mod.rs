@@ -126,6 +126,34 @@ pub struct TrackMeta {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransitionTelemetry {
+    pub style: String,
+    pub elapsed_sec: f64,
+    pub duration_sec: f64,
+    pub swap_sec: f64,
+    pub bass_swap: bool,
+    pub bass_swapped: bool,
+    pub mix_start_a: f64,
+    pub mix_end_a: f64,
+    pub mix_start_b: f64,
+    pub mix_end_b: f64,
+    pub rate_a: f64,
+    pub rate_b: f64,
+    pub deck_b_position_sec: f64,
+    pub deck_b_duration_sec: f64,
+    pub deck_b_queue_index: i32,
+    pub deck_b_label: String,
+    pub deck_a_gain: f32,
+    pub deck_b_gain: f32,
+    pub deck_a_bass: f32,
+    pub deck_b_bass: f32,
+    pub deck_a_hpf_hz: f32,
+    pub deck_b_lpf_hz: f32,
+    pub deck_a_echo: f32,
+    pub deck_a_reverb: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineStateSnapshot {
     pub playing: bool,
     pub loading: bool,
@@ -138,6 +166,7 @@ pub struct EngineStateSnapshot {
     pub standby_ready: bool,
     pub is_transitioning: bool,
     pub transition_status: String,
+    pub transition_telemetry: Option<TransitionTelemetry>,
     pub peak_l_db: f32,
     pub peak_r_db: f32,
     pub limiter_gr_db: f32,

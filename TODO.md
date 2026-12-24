@@ -3,7 +3,6 @@
 ## Upcoming Features (To-Do)
 
 ### 🎧 Live DJ & Mixing Experience
-- [ ] **Dual-Deck Stacked Waveforms during Transitions:** As soon as a DJ transition begins, display Deck B directly underneath Deck A on the TrackSense wavebar (djay Pro 6-style) so both track sections and live Bass-Swap / Echo Out automation are visible together.
 - [ ] **Energy Score (1–10) & DJ Set Arc:** Automatic energy level per track (like Mixed In Key) + configurable set progression for Auto-DJ (*Warm-Up*, *Peak-Time*, *Wave*, *Afterhours*).
 - [ ] **Live Mix Recording (`🔴 Rec Mix` + `.cue` Tracklist):** Record an Auto-DJ session as a continuous mix with automatic `.cue` timestamps for playback in the car or Plexamp.
 
@@ -13,6 +12,12 @@
 
 ### 💻 Windows Desktop Player (Hybrid "Plex + Plexamp" Model)
 - [ ] **Phase 3 — Expandable Dual-Deck DJ Mode & Hardware:** Switch with 1 click from listening player to full Dual-Deck DJ view (stacked waveforms, EQ/faders), 4-channel **Master + Headphone Cue** routing, and **USB-MIDI** controller support (including a ready-to-use mapping for Pioneer/AlphaTheta **DDJ-FLX4**).
+
+## Completed in v2.13.0
+- [x] **Dual-Deck Stacked Waveforms during Transitions (`audio_engine.js`, `app.js`, `index.html`, `styles.css`, `desktop/src-tauri/src/audio/`, `desktop/ui/`):**
+  - As soon as a DJ transition or Crossfade starts (in both **Web UI** and **Desktop Player**), Deck B automatically slides open directly underneath Deck A (djay Pro 6-style) displaying its full TrackSense colored sections, pixel-locked 4-bar phrase gridlines, `IN`/`OUT` cues, live playhead, and highlighted transition zone with exact Bar-1 **`SWAP`** marker on both decks.
+  - Added a real-time **Live DJ Automation Strip** right between Deck A and Deck B showing the active transition style (`🎛 BASS-SWAP`, `🌊 ECHO OUT`, `🎚 FILTER BLEND`, `⚡ DROP-SWAP`, `✨ REVERB WASH`, `🔀 CROSSFADE`), live transition timeline with glowing Bar-1 Bass-Drop tick & countdown (`Swap in X.Xs` → `🔥 BASS DROPPED`), and live Deck A/B **Volume**, **Bass**, and active **FX** (`ECHO`, `REV`, `HPF`, `LPF`) meters running smoothly at 60 FPS (Web) / 16 Hz native telemetry (Desktop Rust).
+  - Kept 0 ms Gapless and Mixed albums clean and undisturbed (single-deck wavebar without popping Deck B).
 
 ## Completed in v2.12.0
 - [x] **"Up Next" Queue & Live DJ Suggestions (`loose_tracks.py`, `audio_engine.js`, `index.html`, `app.js`, `styles.css`, `desktop/ui/`):**

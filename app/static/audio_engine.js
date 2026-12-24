@@ -210,6 +210,8 @@
       this.transitionNextLabel = "";
       this.transitionNextReason = "";
       this.lastAutomixStyle = "";
+      this._activeTransitionInfo = null;
+      this._wasVisuallyTransitioning = false;
       this.transitionEndTimer = null;
       this.pitchRecoveryTimer = null;
       this._pllTimer = null;
@@ -222,6 +224,7 @@
       this.onActiveDeckChanged = null;   // (newQueueIdx, standbyMeta) => void
       this.onRequestNextMeta = null;     // () => Promise<{ queueIndex, track, analysis } | null>
       this.onTransitionStatus = null;    // (statusText) => void
+      this.onTransitionFrame = null;     // (visualState | null) => void
       this.onPlaybackState = null;       // () => void
 
       this._preloadRequestedForIdx = -1;
@@ -700,6 +703,7 @@
       this.standbyPreRollSec = 0.0;
       this.standbyQueueIndex = -1;
       this.standbyMeta = null;
+      this._activeTransitionInfo = null;
       this._preloadRequestedForIdx = -1;
       if (this.ctx) {
         if (this.echoFeedback) {
@@ -713,6 +717,7 @@
         this._resetDeckStrip(this.getActiveDeck(), 1.0);
       }
       if (this.onTransitionStatus) this.onTransitionStatus("");
+      if (this.onTransitionFrame) this.onTransitionFrame(null);
     }
 
     loadTrackImmediate(url, queueIndex, startSec = 0, meta = null) {
@@ -1298,6 +1303,23 @@
             standby.xfadeGain.gain.cancelScheduledValues(t0);
             active.xfadeGain.gain.setValueCurveAtTime(FADE_OUT_CURVE, t0, T);
             standby.xfadeGain.gain.setValueCurveAtTime(FADE_IN_CURVE, t0, T);
+            const posA0 = active.audio.currentTime || 0;
+            const posB0 = standby.audio.currentTime || 0;
+            this._activeTransitionInfo = {
+              phase: "mixing",
+              style: "crossfade",
+              t0,
+              durationSec: T,
+              swapSec: T * 0.5,
+              swapFrac: 0.5,
+              bassSwap: false,
+              mixStartA: posA0,
+              mixEndA: posA0 + T,
+              mixStartB: posB0,
+              mixEndB: posB0 + T,
+              rateA: active.audio.playbackRate || 1.0,
+              rateB: 1.0,
+            };
             this._emitTransitionStatus(`Crossfade (${Math.round(T)}s) → ${this.transitionNextLabel}`);
           }
           this.transitionEndTimer = setTimeout(() => {
@@ -1359,6 +1381,23 @@
       }
 
       const pctDiff = (matchedRate - 1.0) * 100;
+      const prePosA = active.audio.currentTime || 0;
+      const prePosB = standby.audio.currentTime || this.standbyPreRollSec || 0;
+      this._activeTransitionInfo = {
+        phase: "presync",
+        style: this.settings.automixStyle || "smart",
+        t0: this.ctx.currentTime,
+        durationSec: plan.transitionSec || 14,
+        swapSec: (plan.transitionSec || 14) * 0.5,
+        swapFrac: 0.5,
+        bassSwap: Boolean(this.settings.bassSwap),
+        mixStartA: prePosA,
+        mixEndA: prePosA + (plan.transitionSec || 14) * rateA,
+        mixStartB: prePosB,
+        mixEndB: prePosB + (plan.transitionSec || 14) * matchedRate,
+        rateA,
+        rateB: matchedRate,
+      };
       if (canBeatmatch && bpmB) {
         this._emitTransitionStatus(
           `🎛 Beat-Syncing Deck B (${bpmB.toFixed(1)} → ${effectiveBpmA.toFixed(1)} BPM, ${pctDiff >= 0 ? "+" : ""}${pctDiff.toFixed(1)}%)...`
@@ -1410,6 +1449,24 @@
         const swapStart = Math.max(t0 + 0.1, swapTime - 0.03);
         const swapEnd = Math.min(t0 + T - 0.05, swapStart + swapDur);
         const echoTime = Math.max(0.18, Math.min(1.1, beatSec * 0.75)); // 3/4-beat Pioneer DJM trance echo
+
+        const mixStartA = active.audio.currentTime || 0;
+        const mixStartB = standby.audio.currentTime || 0;
+        this._activeTransitionInfo = {
+          phase: "mixing",
+          style,
+          t0,
+          durationSec: T,
+          swapSec,
+          swapFrac,
+          bassSwap: style === "bass_swap" ? Boolean(this.settings.bassSwap) : true,
+          mixStartA,
+          mixEndA: mixStartA + T * rateA,
+          mixStartB,
+          mixEndB: mixStartB + T * matchedRate,
+          rateA,
+          rateB: matchedRate,
+        };
 
         // Helper: apply crisp Club DJ Bass-Swap (B bass killed until Bar 1, then instant swap A->B!)
         const scheduleCrispBassSwap = (enabled = true) => {
@@ -1785,12 +1842,78 @@
       this.standbyPreRollSec = 0.0;
       this.standbyQueueIndex = -1;
       this.standbyMeta = null;
+      this._activeTransitionInfo = null;
       this._preloadRequestedForIdx = -1;
       this._emitTransitionStatus("");
+      if (this.onTransitionFrame) this.onTransitionFrame(null);
 
       if (this.onActiveDeckChanged) {
         this.onActiveDeckChanged(promotedIdx, promotedMeta);
       }
+    }
+
+    getTransitionVisualState() {
+      const info = this._activeTransitionInfo;
+      if (!info || !this.ctx || (!this.isTransitioning && !this.isPreSyncing)) {
+        return null;
+      }
+      const active = this.getActiveDeck();
+      const standby = this.getStandbyDeck();
+      if (!active || !standby) return null;
+
+      const now = this.ctx.currentTime;
+      const elapsedSec = info.phase === "mixing" ? Math.max(0, now - info.t0) : 0;
+      const dur = Math.max(0.1, info.durationSec || 1);
+      const progress = info.phase === "mixing" ? Math.max(0, Math.min(1, elapsedSec / dur)) : 0;
+      const bassSwapped = info.phase === "mixing" && info.bassSwap && elapsedSec >= info.swapSec;
+
+      // Read-only live Web Audio AudioParam telemetry (zero mutations!)
+      const gainA = Math.max(0, Math.min(1, active.xfadeGain ? active.xfadeGain.gain.value : 1));
+      const gainB = Math.max(0, Math.min(1, standby.xfadeGain ? standby.xfadeGain.gain.value : 0));
+      const lcA = active.lowCut ? active.lowCut.frequency.value : 20;
+      const lcB = standby.lowCut ? standby.lowCut.frequency.value : 20;
+      const bassA = Math.max(0, Math.min(1, 1 - (lcA - 20) / 240));
+      const bassB = info.phase === "presync" ? 0 : Math.max(0, Math.min(1, 1 - (lcB - 20) / 240));
+      const hpfA = active.hpf ? active.hpf.frequency.value : 20;
+      const lpfB = standby.lpf ? standby.lpf.frequency.value : 22000;
+      const echoA = active.echoSend ? Math.max(0, Math.min(1, active.echoSend.gain.value / 0.7)) : 0;
+      const reverbA = active.reverbSend ? Math.max(0, Math.min(1, active.reverbSend.gain.value / 0.6)) : 0;
+
+      return {
+        active: true,
+        phase: info.phase,
+        style: info.style,
+        elapsedSec,
+        durationSec: dur,
+        progress,
+        swapSec: info.swapSec,
+        swapFrac: info.swapFrac,
+        bassSwap: info.bassSwap,
+        bassSwapped,
+        mixStartA: info.mixStartA,
+        mixEndA: info.mixEndA,
+        mixStartB: info.mixStartB,
+        mixEndB: info.mixEndB,
+        rateA: info.rateA,
+        rateB: info.rateB,
+        deckB: {
+          posSec: standby.audio ? standby.audio.currentTime || 0 : 0,
+          durSec: standby.audio && Number.isFinite(standby.audio.duration) ? standby.audio.duration : 0,
+          meta: this.standbyMeta || standby.meta || {},
+          label: this.transitionNextLabel || "",
+          queueIndex: this.standbyQueueIndex,
+        },
+        automation: {
+          gainA,
+          gainB,
+          bassA,
+          bassB,
+          hpfA,
+          lpfB,
+          echoA,
+          reverbA,
+        },
+      };
     }
 
     _emitTransitionStatus(msg) {
@@ -1894,6 +2017,16 @@
         if (!this.ctx) return;
         this._drawMiniVisualizer();
         this._checkTransitionTick();
+        if (this.onTransitionFrame) {
+          const vis = this.getTransitionVisualState();
+          if (vis) {
+            this._wasVisuallyTransitioning = true;
+            this.onTransitionFrame(vis);
+          } else if (this._wasVisuallyTransitioning) {
+            this._wasVisuallyTransitioning = false;
+            this.onTransitionFrame(null);
+          }
+        }
       };
       this._rafId = requestAnimationFrame(tick);
 

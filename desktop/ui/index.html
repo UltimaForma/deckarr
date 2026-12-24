@@ -129,6 +129,47 @@
       <span class="time-label" id="time-tot">0:00</span>
     </div>
 
+    <!-- Dual-Deck Stacked Deck B Waveform & Live DJ Automation Strip (visible during transitions) -->
+    <div class="dj-stacked-deck-b hidden" id="dj-stacked-deck-b">
+      <div class="dj-auto-strip">
+        <div class="dj-auto-left">
+          <span class="dj-auto-style-pill" id="dj-auto-style-pill">&#127899; BASS-SWAP</span>
+          <span class="dj-auto-next-title" id="dj-auto-next-title">Deck B</span>
+          <span class="dj-auto-next-meta" id="dj-auto-next-meta"></span>
+        </div>
+        <div class="dj-auto-center">
+          <div class="dj-auto-timeline">
+            <div class="dj-auto-progress" id="dj-auto-progress"></div>
+            <div class="dj-auto-swap-tick" id="dj-auto-swap-tick" title="Bar-1 Bass-Drop punt"></div>
+          </div>
+          <span class="dj-auto-countdown" id="dj-auto-countdown">Mixing...</span>
+        </div>
+        <div class="dj-auto-meters">
+          <div class="dj-deck-meter" title="Deck A live volume &amp; bass">
+            <span class="dj-deck-tag tag-a">A</span>
+            <div class="dj-mbar"><div class="dj-mfill vol-a" id="dj-m-vol-a"></div></div>
+            <div class="dj-mbar"><div class="dj-mfill bass-a" id="dj-m-bass-a"></div></div>
+            <span class="dj-fx-chip hidden" id="dj-fx-a"></span>
+          </div>
+          <div class="dj-deck-meter" title="Deck B live volume &amp; bass">
+            <span class="dj-deck-tag tag-b">B</span>
+            <div class="dj-mbar"><div class="dj-mfill vol-b" id="dj-m-vol-b"></div></div>
+            <div class="dj-mbar"><div class="dj-mfill bass-b" id="dj-m-bass-b"></div></div>
+            <span class="dj-fx-chip hidden" id="dj-fx-b"></span>
+          </div>
+        </div>
+      </div>
+      <div class="wave-row">
+        <span class="time-label" id="time-b-cur">0:00</span>
+        <div class="waveform-outer">
+          <div class="waveform-wrap waveform-wrap-b" id="waveform-b-wrap">
+            <canvas id="waveform-b-canvas"></canvas>
+          </div>
+        </div>
+        <span class="time-label" id="time-b-tot">0:00</span>
+      </div>
+    </div>
+
     <div class="controls-row">
       <div class="player-left">
         <img id="player-cover" class="player-cover hidden" alt="" />

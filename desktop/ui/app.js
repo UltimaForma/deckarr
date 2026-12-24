@@ -820,11 +820,18 @@
     return flags;
   }
 
-  function drawWaveform() {
-    const canvas = document.getElementById("waveform-canvas");
-    const wrap = document.getElementById("waveform-wrap");
-    if (!canvas || !wrap) return;
+  const DJ_STYLE_LABELS = {
+    bass_swap: "🎛 BASS-SWAP",
+    echo_out: "🌊 ECHO OUT",
+    filter_blend: "🎚 FILTER BLEND",
+    drop_swap: "⚡ DROP-SWAP",
+    wash: "✨ REVERB WASH",
+    crossfade: "🔀 CROSSFADE",
+    smart: "🧠 AUTO-MIX",
+  };
 
+  function drawTrackSenseCanvas(canvas, wrap, opts) {
+    if (!canvas || !wrap) return;
     const rect = wrap.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const dpr = window.devicePixelRatio || 1;
@@ -845,11 +852,10 @@
     const accent2 = cs.getPropertyValue("--accent-2").trim() || "#3b82f6";
     const unplayed = cs.getPropertyValue("--wave-unplayed").trim() || "rgba(232, 241, 255, 0.45)";
 
-    const snap = appState.engineSnap;
-    const dur = snap && snap.duration_sec > 0 ? snap.duration_sec : 0;
-    const pos = snap ? snap.position_sec : 0;
+    const dur = opts.dur > 0 ? opts.dur : 0;
+    const pos = Math.max(0, Number(opts.pos) || 0);
     const progress = dur > 0 ? Math.max(0, Math.min(1, pos / dur)) : 0;
-    const ana = appState.activeAnalysis;
+    const ana = opts.ana;
 
     const bassDbs = getBassGridDownbeats(ana, dur);
     const rawSegs = ana && Array.isArray(ana.segments) ? ana.segments : [];
@@ -859,17 +865,15 @@
     const phraseFlags = computePhraseFlags(bassDbs, segs);
     const pxAt = (sec) => Math.round((sec / dur) * w);
 
-    // Deep dark studio lane behind TrackSense waveforms so Drop / Break / Buildup colors pop sharply
     ctx.fillStyle = hasTrackSense ? "#0b0f17" : waveBg;
     ctx.fillRect(0, 0, w, h);
 
-    const headerH = hasTrackSense ? 18 : 0;
+    const headerH = hasTrackSense ? (h <= 62 ? 15 : 18) : 0;
     const waveTop = headerH;
     const waveH = h - headerH;
     const midY = waveTop + waveH * 0.5;
     const maxHalfH = waveH * 0.5 - 3;
 
-    // 1. TrackSense tinted section lanes & header strip (pixel-locked to downbeats)
     let activeSeg = null;
     if (hasTrackSense) {
       for (const seg of segs) {
@@ -895,7 +899,18 @@
       ctx.fillRect(0, headerH - 0.5, w, 1);
     }
 
-    // 2. High-res TrackSense waveform bars with glowing inner core
+    // Highlight active DJ Transition Zone
+    const tz = opts.transitionZone;
+    if (tz && dur > 0 && tz.endSec > tz.startSec) {
+      const zx1 = Math.max(0, Math.min(w, pxAt(tz.startSec)));
+      const zx2 = Math.max(zx1 + 2, Math.min(w, pxAt(tz.endSec)));
+      ctx.fillStyle = tz.bassSwapped ? "rgba(52, 211, 153, 0.15)" : "rgba(251, 191, 36, 0.14)";
+      ctx.fillRect(zx1, waveTop, zx2 - zx1, waveH);
+      ctx.strokeStyle = tz.bassSwapped ? "rgba(52, 211, 153, 0.48)" : "rgba(251, 191, 36, 0.48)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(zx1 + 0.5, waveTop + 0.5, Math.max(1, zx2 - zx1 - 1), waveH - 1);
+    }
+
     const peaks = (ana && Array.isArray(ana.peaks) && ana.peaks.length) ? ana.peaks : makePlaceholderWave(640);
     const barCount = peaks.length;
     const step = w / barCount;
@@ -905,6 +920,7 @@
     playedGrad.addColorStop(0, accent);
     playedGrad.addColorStop(1, accent2);
 
+    const hoverRatio = opts.hoverRatio ?? null;
     let segCursor = 0;
     for (let i = 0; i < barCount; i++) {
       const ratio = (i + 0.5) / barCount;
@@ -913,9 +929,8 @@
       const halfH = Math.max(1.4, amp * maxHalfH);
       const isPlayed = ratio <= progress;
       const isHoverPreview =
-        appState.hoverRatio !== null &&
-        ((ratio <= appState.hoverRatio && ratio > progress) ||
-          (ratio >= appState.hoverRatio && ratio < progress));
+        hoverRatio !== null &&
+        ((ratio <= hoverRatio && ratio > progress) || (ratio >= hoverRatio && ratio < progress));
 
       if (hasTrackSense) {
         const barSec = ratio * dur;
@@ -927,7 +942,6 @@
           ctx.globalAlpha = isPlayed ? 0.98 : isHoverPreview ? 0.88 : 0.76;
           ctx.fillRect(x, midY - halfH, barW, halfH * 2);
 
-          // Glowing inner core (djay Pro / Serato style)
           ctx.fillStyle = "#ffffff";
           ctx.globalAlpha = isPlayed ? 0.28 : 0.13;
           ctx.fillRect(x, midY - halfH * 0.34, barW, halfH * 0.68);
@@ -948,7 +962,6 @@
       ctx.globalAlpha = 1.0;
     }
 
-    // 3. White vertical bass / Bar-1 downbeat lines aligned to musical 4-bar phrase boundaries
     if (bassDbs.length >= 2 && dur > 0) {
       const pxPerBar = (w / dur) * ((bassDbs[bassDbs.length - 1] - bassDbs[0]) / Math.max(1, bassDbs.length - 1));
       const drawEveryBar = pxPerBar >= 5.5;
@@ -962,9 +975,8 @@
       }
     }
 
-    // 4. TrackSense section labels ("» Intro", "» Groove", "» Buildup", "» Drop • 6b", "» Break", "» Outro") + Active Frame
     if (hasTrackSense) {
-      ctx.font = "600 10.5px 'Segoe UI', system-ui, sans-serif";
+      ctx.font = h <= 62 ? "600 9.5px 'Segoe UI', system-ui, sans-serif" : "600 10.5px 'Segoe UI', system-ui, sans-serif";
       for (const seg of segs) {
         const pal = SEG_PALETTE[(seg.label || "").toLowerCase()];
         const sx = pxAt(seg.start);
@@ -989,13 +1001,12 @@
           ctx.rect(sx + 2, 0, Math.max(0, sw - 4), headerH);
           ctx.clip();
           ctx.fillStyle = isAct ? "#ffffff" : pal.text;
-          ctx.fillText(lbl, sx + 4, 13);
+          ctx.fillText(lbl, sx + 4, headerH - 4.5);
           ctx.restore();
         }
       }
     }
 
-    // 5. DJ Mix-IN (green flag) and Mix-OUT (pink flag) cue markers (hidden on Mixed albums)
     if (ana && !ana.is_mixed_album && dur > 0) {
       ctx.font = "bold 9px 'Segoe UI', system-ui, sans-serif";
       const flagY = hasTrackSense ? headerH + 3 : 4;
@@ -1018,19 +1029,187 @@
       }
     }
 
-    // 6. Crisp playhead line
+    // Bar-1 Bass-Drop vertical marker inside active Transition Zone
+    if (tz && tz.bassSwap && typeof tz.swapTrackSec === "number" && dur > 0 && tz.swapTrackSec > 0 && tz.swapTrackSec < dur) {
+      const sx = pxAt(tz.swapTrackSec);
+      ctx.fillStyle = tz.bassSwapped ? "#34d399" : "#fbbf24";
+      ctx.fillRect(sx - 1, waveTop, 2, waveH);
+      const pillW = 36;
+      const pillX = Math.max(2, Math.min(w - pillW - 2, sx - pillW / 2));
+      const pillY = h - 13;
+      ctx.fillStyle = tz.bassSwapped ? "rgba(52, 211, 153, 0.95)" : "rgba(251, 191, 36, 0.95)";
+      ctx.fillRect(pillX, pillY, pillW, 11);
+      ctx.font = "bold 7.5px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillStyle = "#08101c";
+      ctx.fillText("SWAP", pillX + 6, pillY + 8.5);
+    }
+
+    if (opts.deckBadge) {
+      const badgeY = h - 14;
+      ctx.fillStyle = opts.deckBadge === "A" ? "rgba(14, 165, 233, 0.88)" : "rgba(139, 92, 246, 0.9)";
+      ctx.fillRect(4, badgeY, 42, 12);
+      ctx.font = "bold 8px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(`DECK ${opts.deckBadge}`, 8, badgeY + 9);
+    }
+
     if (dur > 0) {
       const px = progress * w;
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(px - 0.85, 0, 1.7, h);
     }
 
-    // 7. Subtle hover cursor line (never blocks the waveform)
-    if (appState.hoverRatio !== null) {
-      const hx = appState.hoverRatio * w;
+    if (hoverRatio !== null) {
+      const hx = hoverRatio * w;
       ctx.fillStyle = "rgba(34, 211, 238, 0.85)";
       ctx.fillRect(hx - 0.5, 0, 1, h);
     }
+  }
+
+  function drawWaveform() {
+    const canvas = document.getElementById("waveform-canvas");
+    const wrap = document.getElementById("waveform-wrap");
+    if (!canvas || !wrap) return;
+    const snap = appState.engineSnap;
+    const tt = snap && snap.transition_telemetry ? snap.transition_telemetry : null;
+    const transitionZone = tt
+      ? {
+          startSec: tt.mix_start_a,
+          endSec: tt.mix_end_a,
+          swapTrackSec: tt.mix_start_a + tt.swap_sec * (tt.rate_a || 1.0),
+          bassSwap: Boolean(tt.bass_swap),
+          bassSwapped: Boolean(tt.bass_swapped),
+        }
+      : null;
+
+    drawTrackSenseCanvas(canvas, wrap, {
+      dur: snap && snap.duration_sec > 0 ? snap.duration_sec : 0,
+      pos: snap ? snap.position_sec : 0,
+      ana: appState.activeAnalysis,
+      hoverRatio: appState.hoverRatio,
+      transitionZone,
+      deckBadge: tt ? "A" : "",
+    });
+  }
+
+  function updateDesktopDualDeckUI(snap) {
+    const box = document.getElementById("dj-stacked-deck-b");
+    if (!box) return;
+    const tt = snap && snap.transition_telemetry ? snap.transition_telemetry : null;
+
+    if (!tt) {
+      if (!box.classList.contains("hidden")) {
+        box.classList.add("hidden");
+        document.body.classList.remove("dj-mixing-active");
+      }
+      return;
+    }
+
+    if (box.classList.contains("hidden")) {
+      box.classList.remove("hidden");
+      document.body.classList.add("dj-mixing-active");
+    }
+
+    const dur = Math.max(0.1, tt.duration_sec || 1);
+    const prog = Math.max(0, Math.min(1, (tt.elapsed_sec || 0) / dur));
+    const swapFrac = Math.max(0.05, Math.min(0.95, (tt.swap_sec || dur * 0.5) / dur));
+    const swapped = Boolean(tt.bass_swapped);
+
+    const stylePill = document.getElementById("dj-auto-style-pill");
+    if (stylePill) {
+      stylePill.textContent = swapped ? "🔥 BASS DROPPED" : (DJ_STYLE_LABELS[tt.style] || "🎛 DJ MIX");
+      stylePill.classList.toggle("swapped", swapped);
+    }
+
+    const nextTrack = tt.deck_b_queue_index >= 0 ? appState.queue[tt.deck_b_queue_index] : null;
+    const nextAna = nextTrack?._cachedAnalysis || nextTrack || {};
+    const nextTitle = document.getElementById("dj-auto-next-title");
+    const nextMeta = document.getElementById("dj-auto-next-meta");
+    if (nextTitle) nextTitle.textContent = `→ ${tt.deck_b_label || nextTrack?.label || "Deck B"}`;
+    if (nextMeta) {
+      const parts = [];
+      if (nextAna.bpm) parts.push(`${Math.round(nextAna.bpm)} BPM`);
+      if (nextAna.camelot_key) parts.push(nextAna.camelot_key);
+      nextMeta.textContent = parts.join(" • ");
+    }
+
+    const progEl = document.getElementById("dj-auto-progress");
+    if (progEl) {
+      progEl.style.width = `${(prog * 100).toFixed(1)}%`;
+      progEl.classList.toggle("swapped", swapped);
+    }
+    const tickEl = document.getElementById("dj-auto-swap-tick");
+    if (tickEl) {
+      tickEl.style.display = tt.bass_swap ? "" : "none";
+      tickEl.style.left = `${(swapFrac * 100).toFixed(1)}%`;
+      tickEl.classList.toggle("swapped", swapped);
+    }
+    const countEl = document.getElementById("dj-auto-countdown");
+    if (countEl) {
+      if (tt.bass_swap && !swapped) {
+        countEl.textContent = `Swap in ${Math.max(0, tt.swap_sec - tt.elapsed_sec).toFixed(1)}s`;
+        countEl.classList.remove("swapped");
+      } else {
+        countEl.textContent = `End in ${Math.max(0, dur - tt.elapsed_sec).toFixed(1)}s`;
+        countEl.classList.toggle("swapped", swapped);
+      }
+    }
+
+    const setPct = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.style.width = `${Math.round(Math.max(0, Math.min(1, v || 0)) * 100)}%`;
+    };
+    setPct("dj-m-vol-a", tt.deck_a_gain);
+    setPct("dj-m-bass-a", tt.deck_a_bass);
+    setPct("dj-m-vol-b", tt.deck_b_gain);
+    setPct("dj-m-bass-b", tt.deck_b_bass);
+
+    const fxA = document.getElementById("dj-fx-a");
+    if (fxA) {
+      if (tt.deck_a_echo > 0.08) {
+        fxA.textContent = `ECHO ${Math.round(tt.deck_a_echo * 100)}%`;
+        fxA.classList.remove("hidden");
+      } else if (tt.deck_a_reverb > 0.08) {
+        fxA.textContent = `REV ${Math.round(tt.deck_a_reverb * 100)}%`;
+        fxA.classList.remove("hidden");
+      } else if (tt.deck_a_hpf_hz > 85) {
+        fxA.textContent = `HPF ${tt.deck_a_hpf_hz >= 1000 ? `${(tt.deck_a_hpf_hz / 1000).toFixed(1)}k` : `${Math.round(tt.deck_a_hpf_hz)}`}`;
+        fxA.classList.remove("hidden");
+      } else {
+        fxA.classList.add("hidden");
+      }
+    }
+    const fxB = document.getElementById("dj-fx-b");
+    if (fxB) {
+      if (tt.deck_b_lpf_hz < 16000) {
+        fxB.textContent = `LPF ${(tt.deck_b_lpf_hz / 1000).toFixed(1)}k`;
+        fxB.classList.remove("hidden");
+      } else {
+        fxB.classList.add("hidden");
+      }
+    }
+
+    document.getElementById("time-b-cur").textContent = formatTime(tt.deck_b_position_sec);
+    document.getElementById("time-b-tot").textContent = formatTime(tt.deck_b_duration_sec);
+
+    drawTrackSenseCanvas(
+      document.getElementById("waveform-b-canvas"),
+      document.getElementById("waveform-b-wrap"),
+      {
+        dur: tt.deck_b_duration_sec || 0,
+        pos: tt.deck_b_position_sec || 0,
+        ana: nextAna,
+        hoverRatio: null,
+        transitionZone: {
+          startSec: tt.mix_start_b,
+          endSec: tt.mix_end_b,
+          swapTrackSec: tt.mix_start_b + tt.swap_sec * (tt.rate_b || 1.0),
+          bassSwap: Boolean(tt.bass_swap),
+          bassSwapped: swapped,
+        },
+        deckBadge: "B",
+      }
+    );
   }
 
   // === Poll Native Engine State (60 ms for silky waveform & peak meters) ===
@@ -1110,6 +1289,7 @@
     }
 
     drawWaveform();
+    updateDesktopDualDeckUI(snap);
   }
 
   // === Views ===

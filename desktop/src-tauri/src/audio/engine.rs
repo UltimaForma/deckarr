@@ -298,6 +298,13 @@ struct ActiveTransition {
     next_label: String,
     swap_announced: bool,
     filter_update_counter: u32,
+    mix_start_a: f64,
+    mix_start_b: f64,
+    rate_a: f64,
+    vis_bass_a: f32,
+    vis_bass_b: f32,
+    vis_hpf_a: f32,
+    vis_lpf_b: f32,
 }
 
 struct SharedState {
@@ -659,6 +666,13 @@ impl SharedState {
                 next_label: meta_b.label.clone(),
                 swap_announced: true,
                 filter_update_counter: 0,
+                mix_start_a: pos_a,
+                mix_start_b: 0.0,
+                rate_a: self.decks[a_idx].rate,
+                vis_bass_a: 1.0,
+                vis_bass_b: 1.0,
+                vis_hpf_a: 20.0,
+                vis_lpf_b: 22000.0,
             });
             self.refresh_dsp();
             return;
@@ -757,6 +771,9 @@ impl SharedState {
         self.transition_status = msg.clone();
         self.emit(EngineNotification::TransitionStatus { message: msg });
 
+        let init_vis_bass_b = if self.settings.bass_swap || style != "bass_swap" { 0.0 } else { 1.0 };
+        let init_vis_lpf_b = if style == "filter_blend" { 2400.0 } else { 22000.0 };
+
         self.transition = Some(ActiveTransition {
             style,
             elapsed_sec: 0.0,
@@ -776,6 +793,13 @@ impl SharedState {
             next_label: format!("{}{key_tag}", meta_b.label),
             swap_announced: false,
             filter_update_counter: 0,
+            mix_start_a: pos_a,
+            mix_start_b: clamped_start,
+            rate_a,
+            vis_bass_a: 1.0,
+            vis_bass_b: init_vis_bass_b,
+            vis_hpf_a: 20.0,
+            vis_lpf_b: init_vis_lpf_b,
         });
         self.mix_now_requested = false;
         self.refresh_dsp();
@@ -845,6 +869,38 @@ impl SharedState {
 
         tr.filter_update_counter = tr.filter_update_counter.wrapping_add(1);
         let update_filters = tr.filter_update_counter % 64 == 1;
+
+        // Track live visual EQ/filter telemetry for stacked Dual-Deck UI (zero allocations)
+        let uses_bass_swap = match tr.style.as_str() {
+            "gapless" | "crossfade" => false,
+            "bass_swap" => tr.bass_swap,
+            _ => true,
+        };
+        if uses_bass_swap {
+            tr.vis_bass_a = (1.0 - swap_p) as f32;
+            tr.vis_bass_b = swap_p as f32;
+        } else {
+            tr.vis_bass_a = 1.0;
+            tr.vis_bass_b = 1.0;
+        }
+        tr.vis_lpf_b = if tr.style == "filter_blend" {
+            let lpf_p = (tr.elapsed_sec / tr.swap_sec.max(0.2)).clamp(0.0, 1.0);
+            (2400.0 * (22000.0 / 2400.0_f64).powf(lpf_p)) as f32
+        } else {
+            22000.0
+        };
+        tr.vis_hpf_a = if tr.elapsed_sec >= swap_start {
+            let hp_p = ((tr.elapsed_sec - swap_start) / (tr.duration_sec - swap_start).max(0.4)).clamp(0.0, 1.0);
+            match tr.style.as_str() {
+                "echo_out" => (20.0 * (950.0 / 20.0_f64).powf(hp_p)) as f32,
+                "filter_blend" => (20.0 * (1350.0 / 20.0_f64).powf(hp_p)) as f32,
+                "wash" => (20.0 * (1250.0 / 20.0_f64).powf(hp_p)) as f32,
+                "bass_swap" if tr.hpf_sweep => (20.0 * (950.0 / 20.0_f64).powf(hp_p)) as f32,
+                _ => 20.0,
+            }
+        } else {
+            20.0
+        };
 
         match tr.style.as_str() {
             "gapless" => {
@@ -1604,6 +1660,7 @@ impl NativeAudioEngine {
         let st = self.state.lock();
         let out = self.output_status.lock().clone();
         let active = &st.decks[st.active_idx];
+        let standby = &st.decks[1 - st.active_idx];
         let src_sr = active.sample_rate();
         let src_bits = active.bit_depth();
 
@@ -1613,6 +1670,45 @@ impl NativeAudioEngine {
             && active.track.is_some()
             && out.sample_rate == src_sr
             && (active.rate - 1.0).abs() < 1e-6;
+
+        let transition_telemetry = st.transition.as_ref().and_then(|tr| {
+            if tr.style == "gapless" {
+                return None;
+            }
+            let uses_bass = if tr.style == "crossfade" {
+                false
+            } else if tr.style == "bass_swap" {
+                tr.bass_swap
+            } else {
+                true
+            };
+            Some(crate::audio::TransitionTelemetry {
+                style: tr.style.clone(),
+                elapsed_sec: tr.elapsed_sec,
+                duration_sec: tr.duration_sec,
+                swap_sec: tr.swap_sec,
+                bass_swap: uses_bass,
+                bass_swapped: uses_bass && tr.elapsed_sec >= tr.swap_sec,
+                mix_start_a: tr.mix_start_a,
+                mix_end_a: tr.mix_start_a + tr.duration_sec * tr.rate_a,
+                mix_start_b: tr.mix_start_b,
+                mix_end_b: tr.mix_start_b + tr.duration_sec * tr.matched_rate,
+                rate_a: tr.rate_a,
+                rate_b: tr.matched_rate,
+                deck_b_position_sec: standby.position_sec(),
+                deck_b_duration_sec: standby.duration_sec(),
+                deck_b_queue_index: standby.meta.as_ref().map(|m| m.queue_index).unwrap_or(-1),
+                deck_b_label: tr.next_label.clone(),
+                deck_a_gain: active.strip.xfade_gain.clamp(0.0, 1.0) as f32,
+                deck_b_gain: standby.strip.xfade_gain.clamp(0.0, 1.0) as f32,
+                deck_a_bass: tr.vis_bass_a.clamp(0.0, 1.0),
+                deck_b_bass: tr.vis_bass_b.clamp(0.0, 1.0),
+                deck_a_hpf_hz: tr.vis_hpf_a,
+                deck_b_lpf_hz: tr.vis_lpf_b,
+                deck_a_echo: (active.strip.echo_send / 0.70).clamp(0.0, 1.0) as f32,
+                deck_a_reverb: (active.strip.reverb_send / 0.60).clamp(0.0, 1.0) as f32,
+            })
+        });
 
         EngineStateSnapshot {
             playing: active.playing,
@@ -1626,6 +1722,7 @@ impl NativeAudioEngine {
             standby_ready: st.standby_ready,
             is_transitioning: st.transition.is_some(),
             transition_status: st.transition_status.clone(),
+            transition_telemetry,
             peak_l_db: linear_to_db(st.peak_l),
             peak_r_db: linear_to_db(st.peak_r),
             limiter_gr_db: st.dsp.limiter.last_gr_db,
