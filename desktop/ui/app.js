@@ -49,6 +49,10 @@
     queue: [],
     queueIndex: -1,
     activeAnalysis: null,
+    djSuggestions: [],
+    djSuggestionsSeedKey: "",
+    djSuggestionsLoading: false,
+    djSuggestAnchor: "current",
     hoverRatio: null,
     requestSeq: 0,
     lastMediaPush: 0,
@@ -277,12 +281,24 @@
     return out;
   }
 
+  function updateQueueBadges() {
+    const badge = document.getElementById("badge-queue");
+    const pill = document.getElementById("btn-queue-pill");
+    const upcoming = appState.queueIndex >= 0 ? Math.max(0, appState.queue.length - 1 - appState.queueIndex) : appState.queue.length;
+    if (badge) badge.textContent = String(upcoming || appState.queue.length);
+    if (pill) {
+      pill.innerHTML = upcoming > 0 ? `&#128220; Up Next (${upcoming})` : `&#128220; Up Next`;
+      pill.classList.toggle("active", appState.activeView === "queue");
+    }
+  }
+
   async function playQueue(tracks, startIdx = 0) {
     const valid = (tracks || []).filter((t) => t && t.file_path);
     if (!valid.length) return;
     appState.queue = valid;
     appState.queueIndex = Math.max(0, Math.min(startIdx, valid.length - 1));
-    document.getElementById("badge-queue").textContent = String(appState.queue.length);
+    appState.djSuggestionsSeedKey = "";
+    updateQueueBadges();
     await loadQueueIndex(appState.queueIndex);
   }
 
@@ -349,7 +365,111 @@
       }
       updatePlayerHeaderUI(track);
       drawWaveform();
+      if (appState.activeView === "queue") {
+        refreshDesktopDjSuggestions(false);
+      }
     } catch (_) {}
+  }
+
+  function getDesktopSuggestionAnchor() {
+    if (appState.djSuggestAnchor === "tail" && appState.queue.length > 0) {
+      return appState.queue[appState.queue.length - 1] || appState.queue[appState.queueIndex] || null;
+    }
+    return appState.queue[appState.queueIndex] || null;
+  }
+
+  async function refreshDesktopDjSuggestions(shuffleVariety = false) {
+    if (!appState.serverConnected) return;
+    const anchor = getDesktopSuggestionAnchor();
+    const isCur = anchor && anchor === appState.queue[appState.queueIndex];
+    const anchorBpm = isCur ? (appState.activeAnalysis?.bpm || anchor?.bpm || null) : (anchor?.bpm || null);
+    const anchorKey = isCur ? (appState.activeAnalysis?.camelot_key || anchor?.camelot_key || null) : (anchor?.camelot_key || null);
+    const seedKey = `${anchor?.file_path || ""}|${anchorBpm || ""}|${anchorKey || ""}|${appState.djSuggestAnchor}|${appState.queue.length}`;
+    if (!shuffleVariety && seedKey === appState.djSuggestionsSeedKey && appState.djSuggestions.length > 0) {
+      return;
+    }
+
+    appState.djSuggestionsLoading = true;
+    if (appState.activeView === "queue") renderCurrentView();
+
+    const excludeSet = new Set(appState.queue.map((t) => t && t.file_path).filter(Boolean));
+    if (shuffleVariety) {
+      for (const prev of appState.djSuggestions || []) {
+        if (prev && prev.file_path) excludeSet.add(prev.file_path);
+      }
+    }
+    const artistGuess =
+      anchor?.artist ||
+      (anchor?.label && anchor.label.includes(" — ") ? anchor.label.split(" — ")[0] : "");
+
+    try {
+      const res = await api("/api/audio/automix/suggest", {
+        method: "POST",
+        body: {
+          current_path: anchor?.file_path || null,
+          current_bpm: anchorBpm,
+          current_camelot: anchorKey,
+          last_artist: artistGuess || null,
+          exclude_paths: Array.from(excludeSet).slice(-350),
+          limit: 5,
+          shuffle_variety: Boolean(shuffleVariety),
+        },
+      });
+      appState.djSuggestions = (res && Array.isArray(res.suggestions)) ? res.suggestions : [];
+      appState.djSuggestionsSeedKey = seedKey;
+    } catch (err) {
+      console.warn("Desktop DJ suggestions failed:", err);
+      appState.djSuggestions = [];
+    } finally {
+      appState.djSuggestionsLoading = false;
+      if (appState.activeView === "queue") renderCurrentView();
+    }
+  }
+
+  async function startDjRadioFromTrack(seedTrack, keepPlayingCurrent = false) {
+    if (!seedTrack || !seedTrack.file_path) return;
+    if (!appState.serverConnected) {
+      toast("Verbind eerst met je Deckarr-server.", "error");
+      return;
+    }
+    const artistGuess =
+      seedTrack.artist ||
+      (seedTrack.label && seedTrack.label.includes(" — ") ? seedTrack.label.split(" — ")[0] : "");
+    toast(`📻 DJ Radio samenstellen vanaf ${seedTrack.label || seedTrack.title || "track"}...`, "info");
+    try {
+      const res = await api("/api/audio/automix/pick", {
+        method: "POST",
+        body: {
+          current_path: seedTrack.file_path,
+          current_bpm: seedTrack.bpm || null,
+          current_camelot: seedTrack.camelot_key || null,
+          last_artist: artistGuess || null,
+          played_paths: [seedTrack.file_path],
+          count: 5,
+        },
+      });
+      const followUps = (res && res.tracks) || [];
+      await syncAudioSettings({ mode: "automix", auto_dj: true });
+
+      if (keepPlayingCurrent && appState.queueIndex >= 0 && appState.queue[appState.queueIndex]?.file_path === seedTrack.file_path) {
+        appState.queue = [...appState.queue.slice(0, appState.queueIndex + 1), ...followUps];
+        appState.djSuggestionsSeedKey = "";
+        updateQueueBadges();
+        if (followUps.length) preloadNextTrackForEngine(appState.queueIndex);
+        if (appState.activeView === "queue") {
+          renderCurrentView();
+          refreshDesktopDjSuggestions(false);
+        }
+        toast(`📻 DJ Radio actief! ${followUps.length} harmonische matches toegevoegd.`, "success");
+        return;
+      }
+
+      const radioSeed = { ...seedTrack, is_mixed_album: false, match_reason: "📻 DJ Radio Seed" };
+      toast(`📻 DJ Radio gestart vanaf ${radioSeed.label} (+${followUps.length} matches)`, "success");
+      await playQueue([radioSeed, ...followUps], 0);
+    } catch (err) {
+      toast(`DJ Radio fout: ${err}`, "error");
+    }
   }
 
   async function fetchAutoDjNextTrack() {
@@ -384,7 +504,7 @@
         const picked = await fetchAutoDjNextTrack();
         if (picked) {
           appState.queue.push(picked);
-          document.getElementById("badge-queue").textContent = String(appState.queue.length);
+          updateQueueBadges();
           nextIdx = appState.queue.length - 1;
         }
       }
@@ -999,6 +1119,7 @@
     document.querySelectorAll(".nav-item").forEach((el) => {
       el.classList.toggle("active", el.dataset.view === view);
     });
+    updateQueueBadges();
     renderCurrentView();
   }
 
@@ -1244,7 +1365,7 @@
             const q = await inspectAndBuildQueue(rid);
             target.innerHTML = `
               <table class="track-table">
-                <thead><tr><th style="width:42px;">#</th><th>Track</th><th>BPM / Key</th><th>Formaat</th></tr></thead>
+                <thead><tr><th style="width:42px;">#</th><th>Track</th><th>BPM / Key</th><th>Formaat</th><th style="width:52px;"></th></tr></thead>
                 <tbody>
                   ${q
                     .map(
@@ -1254,6 +1375,7 @@
                       <td><strong>${esc(t.artist)}</strong> — ${esc(t.title)}</td>
                       <td>${t.bpm ? `<span class="badge accent">${Math.round(t.bpm)}</span>` : ""} ${t.camelot_key ? `<span class="badge purple">${esc(t.camelot_key)}</span>` : ""}</td>
                       <td class="muted">${esc(t.format)}</td>
+                      <td>${!t.is_mixed_album ? `<button class="q-mini-btn" data-radio-q="${i}" title="Start DJ Radio vanaf deze track">&#128251;</button>` : ""}</td>
                     </tr>
                   `
                     )
@@ -1262,7 +1384,17 @@
               </table>
             `;
             target.querySelectorAll("tr[data-q-idx]").forEach((tr) => {
-              tr.onclick = () => playQueue(q, parseInt(tr.dataset.qIdx, 10));
+              tr.onclick = (e) => {
+                if (e.target.closest("[data-radio-q]")) return;
+                playQueue(q, parseInt(tr.dataset.qIdx, 10));
+              };
+            });
+            target.querySelectorAll("[data-radio-q]").forEach((btn) => {
+              btn.onclick = (e) => {
+                e.stopPropagation();
+                const i = parseInt(btn.dataset.radioQ, 10);
+                if (q[i]) startDjRadioFromTrack(q[i], false);
+              };
             });
           } catch (err) {
             target.innerHTML = `<div class="muted">Fout: ${esc(err)}</div>`;
@@ -1380,6 +1512,7 @@
               <th style="width:90px;">BPM</th>
               <th style="width:76px;">Key</th>
               <th style="width:86px;">Formaat</th>
+              <th style="width:52px;">Radio</th>
             </tr>
           </thead>
           <tbody>
@@ -1393,6 +1526,7 @@
                     <td>${t.bpm ? `<span class="badge accent">${Math.round(t.bpm)}</span>` : `<span class="muted">—</span>`}</td>
                     <td>${t.camelot_key ? `<span class="badge purple">${esc(t.camelot_key)}</span>` : `<span class="muted">—</span>`}</td>
                     <td class="muted">${esc(t.format || "")}</td>
+                    <td><button class="q-mini-btn" data-loose-radio="${i}" title="Start Harmonische DJ Radio vanaf deze track">&#128251;</button></td>
                   </tr>
                 `;
               })
@@ -1403,7 +1537,8 @@
     `;
 
     container.querySelectorAll("tr[data-l-idx]").forEach((tr) => {
-      tr.onclick = () => {
+      tr.onclick = (e) => {
+        if (e.target.closest("[data-loose-radio]")) return;
         const idx = parseInt(tr.dataset.lIdx, 10);
         const s = appState.audioSettings;
         if (s && s.mode === "automix" && s.auto_dj) {
@@ -1413,44 +1548,310 @@
         }
       };
     });
+    container.querySelectorAll("[data-loose-radio]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.dataset.looseRadio, 10);
+        if (visible[idx]) startDjRadioFromTrack(mapLooseToQueueItem(visible[idx]), false);
+      };
+    });
   }
 
   function renderQueueView(titleEl, subEl, actionsEl, container) {
-    titleEl.textContent = "Wachtrij";
-    subEl.textContent = `${appState.queue.length} track(s) in de actieve wachtrij.`;
-    actionsEl.innerHTML = `<button class="btn" id="btn-stop-all">&#9632; Stop speler</button>`;
+    const upcoming = appState.queueIndex >= 0 ? appState.queue.slice(appState.queueIndex + 1) : [];
+    const cur = appState.queue[appState.queueIndex] || null;
+    updateQueueBadges();
+
+    titleEl.textContent = "Up Next & Live DJ Suggesties";
+    subEl.textContent = `${upcoming.length} aankomend • ${appState.queue.length} totaal in wachtrij — herorden, skip of voeg live Camelot/BPM matches toe.`;
+    actionsEl.innerHTML = `
+      <button class="btn btn-sm" id="btn-q-radio">&#128251; DJ Radio</button>
+      <button class="btn btn-sm" id="btn-q-autofill">+ Auto-Fill 3</button>
+      <button class="btn btn-sm" id="btn-q-clear" ${upcoming.length ? "" : "disabled"}>Wis Up Next</button>
+      <button class="btn btn-sm" id="btn-stop-all">&#9632; Stop</button>
+    `;
+
+    document.getElementById("btn-q-radio").onclick = () => {
+      if (!cur) return startInfiniteAutoDj();
+      startDjRadioFromTrack(
+        {
+          ...cur,
+          bpm: appState.activeAnalysis?.bpm || cur.bpm || null,
+          camelot_key: appState.activeAnalysis?.camelot_key || cur.camelot_key || "",
+        },
+        true
+      );
+    };
+    document.getElementById("btn-q-autofill").onclick = async () => {
+      const tail = appState.queue[appState.queue.length - 1] || cur;
+      const played = appState.queue.map((t) => t && t.file_path).filter(Boolean).slice(-250);
+      const artistGuess = tail?.artist || (tail?.label && tail.label.includes(" — ") ? tail.label.split(" — ")[0] : "");
+      try {
+        const res = await api("/api/audio/automix/pick", {
+          method: "POST",
+          body: {
+            current_path: tail?.file_path || null,
+            current_bpm: (tail === cur ? appState.activeAnalysis?.bpm : null) || tail?.bpm || null,
+            current_camelot: (tail === cur ? appState.activeAnalysis?.camelot_key : null) || tail?.camelot_key || null,
+            last_artist: artistGuess || null,
+            played_paths: played,
+            count: 3,
+          },
+        });
+        const tracks = (res && res.tracks) || [];
+        if (!tracks.length) return toast("Geen extra passende tracks gevonden.", "info");
+        const hadNone = appState.queueIndex === appState.queue.length - 1;
+        appState.queue.push(...tracks);
+        appState.djSuggestionsSeedKey = "";
+        updateQueueBadges();
+        if (hadNone && appState.queueIndex >= 0) preloadNextTrackForEngine(appState.queueIndex);
+        renderCurrentView();
+        refreshDesktopDjSuggestions(false);
+        toast(`${tracks.length} harmonische Auto-DJ track(s) toegevoegd.`, "success");
+      } catch (err) {
+        toast(`Auto-Fill fout: ${err}`, "error");
+      }
+    };
+    document.getElementById("btn-q-clear").onclick = () => {
+      if (appState.queueIndex < 0) return;
+      appState.queue = appState.queue.slice(0, appState.queueIndex + 1);
+      appState.djSuggestionsSeedKey = "";
+      updateQueueBadges();
+      renderCurrentView();
+      refreshDesktopDjSuggestions(false);
+    };
     document.getElementById("btn-stop-all").onclick = async () => {
       if (invoke) await invoke("stop_all");
       toast("Speler gestopt", "info");
     };
 
-    if (!appState.queue.length) {
-      container.innerHTML = `<div class="empty-state">Wachtrij is leeg. Start een album of klik op <strong>Start Auto DJ</strong>!</div>`;
-      return;
+    const curBpm = appState.activeAnalysis?.bpm || cur?.bpm;
+    const curKey = appState.activeAnalysis?.camelot_key || cur?.camelot_key;
+    const currentHtml = cur
+      ? `
+        <div class="q-item is-current">
+          <span style="color:var(--accent);">&#9654;</span>
+          <div class="q-item-main">
+            <div class="q-item-title">${esc(cur.label || cur.file_path)}</div>
+            <div class="q-item-sub">
+              <span class="badge bp">NU ACTIEF</span>
+              ${curBpm ? `<span class="badge accent">${Math.round(curBpm)} BPM</span>` : ""}
+              ${curKey ? `<span class="badge purple">${esc(curKey)}</span>` : ""}
+            </div>
+          </div>
+        </div>
+      `
+      : `<div class="muted small" style="padding:10px 4px;">Wachtrij is leeg. Start een album of klik op <strong>Start Auto DJ</strong>!</div>`;
+
+    const upcomingHtml = upcoming.length
+      ? upcoming
+          .map((t, offset) => {
+            const absIdx = appState.queueIndex + 1 + offset;
+            const isNext = offset === 0;
+            return `
+              <div class="q-item ${isNext ? "is-next" : ""}">
+                <div class="q-item-main" data-q-play="${absIdx}">
+                  <div class="q-item-title"><span class="muted">${offset + 1}. </span>${esc(t.label || t.file_path)}</div>
+                  <div class="q-item-sub">
+                    ${isNext ? `<span class="badge accent">UP NEXT</span>` : ""}
+                    ${t.bpm ? `<span>${Math.round(t.bpm)} BPM</span>` : ""}
+                    ${t.camelot_key ? `<span class="badge purple">${esc(t.camelot_key)}</span>` : ""}
+                    ${t.match_reason ? `<span>${esc(t.match_reason)}</span>` : ""}
+                  </div>
+                </div>
+                <div class="q-item-actions">
+                  ${isNext ? `<button class="q-mini-btn primary" data-q-mixnow="1" title="Start beatlocked DJ overgang nu">&#127899;</button>` : ""}
+                  <button class="q-mini-btn" data-q-up="${absIdx}" ${offset === 0 ? "disabled" : ""} title="Omhoog">&#9650;</button>
+                  <button class="q-mini-btn" data-q-down="${absIdx}" ${offset === upcoming.length - 1 ? "disabled" : ""} title="Omlaag">&#9660;</button>
+                  <button class="q-mini-btn danger" data-q-del="${absIdx}" title="Verwijder / Skip">&times;</button>
+                </div>
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="muted small" style="padding:14px 6px;text-align:center;">Geen aankomende tracks. Kies rechts uit <strong>Live DJ Suggesties</strong> of klik op <strong>+ Auto-Fill 3</strong>.</div>`;
+
+    const anchorTrack = getDesktopSuggestionAnchor();
+    const anchorLabel = anchorTrack ? (anchorTrack.label || anchorTrack.title || "Huidige track") : "Bibliotheek";
+
+    let sugHtml = "";
+    if (appState.djSuggestionsLoading) {
+      sugHtml = `<div class="muted small" style="padding:18px;text-align:center;">Camelot Key, BPM &amp; Transition Brain scoren...</div>`;
+    } else if (!appState.djSuggestions.length) {
+      sugHtml = `<div class="muted small" style="padding:18px;text-align:center;">Geen suggesties gevonden. Klik op Ververs of controleer Loose Tracks.</div>`;
+    } else {
+      sugHtml = appState.djSuggestions
+        .map((s, sIdx) => {
+          const pct = typeof s.match_pct === "number" ? s.match_pct : 80;
+          const tags = Array.isArray(s.match_tags) && s.match_tags.length
+            ? s.match_tags.slice(0, 3).map((tg) => `<span class="sug-tag ${esc(tg.kind || "")}">${esc(tg.text)}</span>`).join("")
+            : s.match_reason
+              ? `<span class="sug-tag">${esc(s.match_reason)}</span>`
+              : "";
+          return `
+            <div class="q-item">
+              <div class="q-item-main" style="cursor:default;">
+                <div class="q-item-title">
+                  <span class="sug-pct">${pct}%</span>
+                  <span style="margin-left:5px;">${esc(s.label)}</span>
+                </div>
+                <div class="q-item-sub">
+                  ${s.bpm ? `<span class="badge accent">${Math.round(s.bpm)} BPM</span>` : ""}
+                  ${s.camelot_key ? `<span class="badge purple">${esc(s.camelot_key)}</span>` : ""}
+                  ${tags}
+                </div>
+              </div>
+              <div class="q-item-actions">
+                <button class="q-mini-btn primary" data-sug-next="${sIdx}" title="Zet direct als volgende track (Deck B)">+ Volgende</button>
+                <button class="q-mini-btn" data-sug-end="${sIdx}" title="Voeg toe aan einde wachtrij">+ Einde</button>
+                <button class="q-mini-btn" data-sug-mix="${sIdx}" title="Zet als volgende en start direct DJ mix">&#127899;</button>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
     }
 
     container.innerHTML = `
-      <div class="panel" style="padding:8px 12px;">
-        <table class="track-table">
-          <thead><tr><th style="width:44px;">#</th><th>Track</th><th>BPM / Key</th><th>Match</th></tr></thead>
-          <tbody>
-            ${appState.queue
-              .map((t, i) => `
-                <tr class="${i === appState.queueIndex ? "playing-row" : ""}" data-qi="${i}" style="cursor:pointer;">
-                  <td>${i === appState.queueIndex ? "&#9654;" : i + 1}</td>
-                  <td>${esc(t.label || t.file_path)}</td>
-                  <td>${t.bpm ? `<span class="badge accent">${Math.round(t.bpm)}</span>` : ""} ${t.camelot_key ? `<span class="badge purple">${esc(t.camelot_key)}</span>` : ""}</td>
-                  <td class="muted small">${esc(t.match_reason || "")}</td>
-                </tr>
-              `)
-              .join("")}
-          </tbody>
-        </table>
+      <div class="queue-split">
+        <div class="panel">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+            <h2 style="margin:0;">&#127925; Wachtrij</h2>
+            <span class="muted small">Klik om direct te spelen</span>
+          </div>
+          <div class="queue-card-list">
+            ${currentHtml}
+            ${upcomingHtml}
+          </div>
+        </div>
+
+        <div class="panel">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+            <div>
+              <h2 style="margin:0;">&#10024; Live DJ Suggesties (Top 5)</h2>
+              <div class="muted small" style="margin-top:2px;">Match op: <strong>${esc(anchorLabel)}</strong></div>
+            </div>
+            <div style="display:flex;gap:4px;align-items:center;">
+              <button class="q-mini-btn ${appState.djSuggestAnchor === "current" ? "primary" : ""}" id="btn-sug-cur">Nu</button>
+              <button class="q-mini-btn ${appState.djSuggestAnchor === "tail" ? "primary" : ""}" id="btn-sug-tail">Einde rij</button>
+              <button class="q-mini-btn" id="btn-sug-refresh" title="5 nieuwe harmonische opties">&#128260;</button>
+            </div>
+          </div>
+          <div class="queue-card-list">
+            ${sugHtml}
+          </div>
+        </div>
       </div>
     `;
-    container.querySelectorAll("tr[data-qi]").forEach((tr) => {
-      tr.onclick = () => loadQueueIndex(parseInt(tr.dataset.qi, 10));
+
+    // Wire queue actions
+    container.querySelectorAll("[data-q-play]").forEach((el) => {
+      el.onclick = () => loadQueueIndex(parseInt(el.dataset.qPlay, 10));
     });
+    container.querySelectorAll("[data-q-mixnow]").forEach((btn) => {
+      btn.onclick = async () => {
+        await syncAudioSettings({ mode: "automix" });
+        if (invoke) await invoke("trigger_mix_now");
+        toast("🎛 DJ overgang gestart!", "info");
+      };
+    });
+    const moveQueueIdx = (fromIdx, toIdx) => {
+      const minI = appState.queueIndex + 1;
+      if (fromIdx < minI || toIdx < minI || toIdx >= appState.queue.length) return;
+      const [m] = appState.queue.splice(fromIdx, 1);
+      appState.queue.splice(toIdx, 0, m);
+      if (fromIdx === minI || toIdx === minI) preloadNextTrackForEngine(appState.queueIndex);
+      updateQueueBadges();
+      renderCurrentView();
+    };
+    container.querySelectorAll("[data-q-up]").forEach((btn) => {
+      btn.onclick = () => {
+        const i = parseInt(btn.dataset.qUp, 10);
+        moveQueueIdx(i, i - 1);
+      };
+    });
+    container.querySelectorAll("[data-q-down]").forEach((btn) => {
+      btn.onclick = () => {
+        const i = parseInt(btn.dataset.qDown, 10);
+        moveQueueIdx(i, i + 1);
+      };
+    });
+    container.querySelectorAll("[data-q-del]").forEach((btn) => {
+      btn.onclick = () => {
+        const i = parseInt(btn.dataset.qDel, 10);
+        const minI = appState.queueIndex + 1;
+        if (i < minI || i >= appState.queue.length) return;
+        appState.queue.splice(i, 1);
+        if (i === minI && appState.queue[minI]) preloadNextTrackForEngine(appState.queueIndex);
+        updateQueueBadges();
+        renderCurrentView();
+      };
+    });
+
+    // Wire suggestions actions
+    document.getElementById("btn-sug-cur").onclick = () => {
+      appState.djSuggestAnchor = "current";
+      appState.djSuggestionsSeedKey = "";
+      refreshDesktopDjSuggestions(false);
+    };
+    document.getElementById("btn-sug-tail").onclick = () => {
+      appState.djSuggestAnchor = "tail";
+      appState.djSuggestionsSeedKey = "";
+      refreshDesktopDjSuggestions(false);
+    };
+    document.getElementById("btn-sug-refresh").onclick = () => refreshDesktopDjSuggestions(true);
+
+    const insertSug = async (sIdx, pos) => {
+      const sug = appState.djSuggestions[sIdx];
+      if (!sug || !sug.file_path) return;
+      const item = {
+        ...mapLooseToQueueItem(sug),
+        label: sug.label || `${sug.artist || ""} — ${sug.title || ""}`,
+        match_reason: sug.match_reason || "",
+      };
+      if (appState.queueIndex < 0 || !appState.queue.length) {
+        await playQueue([item], 0);
+        return;
+      }
+      if (pos === "next") {
+        appState.queue.splice(appState.queueIndex + 1, 0, item);
+        preloadNextTrackForEngine(appState.queueIndex);
+        toast(`Volgende in Deck B: ${item.label}`, "success");
+      } else {
+        const hadNone = appState.queueIndex === appState.queue.length - 1;
+        appState.queue.push(item);
+        if (hadNone) preloadNextTrackForEngine(appState.queueIndex);
+        toast(`Toegevoegd aan wachtrij: ${item.label}`, "success");
+      }
+      appState.djSuggestions.splice(sIdx, 1);
+      updateQueueBadges();
+      renderCurrentView();
+      if (appState.djSuggestions.length < 3) {
+        appState.djSuggestionsSeedKey = "";
+        refreshDesktopDjSuggestions(false);
+      }
+    };
+
+    container.querySelectorAll("[data-sug-next]").forEach((btn) => {
+      btn.onclick = () => insertSug(parseInt(btn.dataset.sugNext, 10), "next");
+    });
+    container.querySelectorAll("[data-sug-end]").forEach((btn) => {
+      btn.onclick = () => insertSug(parseInt(btn.dataset.sugEnd, 10), "end");
+    });
+    container.querySelectorAll("[data-sug-mix]").forEach((btn) => {
+      btn.onclick = async () => {
+        await insertSug(parseInt(btn.dataset.sugMix, 10), "next");
+        await syncAudioSettings({ mode: "automix" });
+        setTimeout(() => {
+          if (invoke) invoke("trigger_mix_now").catch(() => {});
+        }, 450);
+      };
+    });
+
+    // Trigger initial suggestion fetch if stale
+    if (appState.serverConnected && !appState.djSuggestionsLoading) {
+      refreshDesktopDjSuggestions(false);
+    }
   }
 
   async function renderAudioSettingsView(titleEl, subEl, actionsEl, container) {
@@ -1674,6 +2075,8 @@
     document.getElementById("sidebar-audio-card").onclick = () => switchView("audio");
     document.getElementById("sidebar-server-pill").onclick = () => switchView("server");
     document.getElementById("btn-mode-pill").onclick = () => switchView("audio");
+    const qPill = document.getElementById("btn-queue-pill");
+    if (qPill) qPill.onclick = () => switchView("queue");
 
     // Transport buttons
     document.getElementById("btn-play").onclick = async () => {
@@ -1812,6 +2215,8 @@
                 .catch(() => {});
             }
             updatePlayerHeaderUI(tr);
+            updateQueueBadges();
+            appState.djSuggestionsSeedKey = "";
             pushWindowsMediaControls(tr, true, false);
             drawWaveform();
             if (appState.activeView === "queue" || appState.activeView === "loose") renderCurrentView();

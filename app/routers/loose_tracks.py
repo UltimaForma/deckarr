@@ -417,6 +417,18 @@ class AutoMixPickRequest(BaseModel):
     bpm_max: Optional[float] = None
 
 
+class AutoMixSuggestRequest(BaseModel):
+    current_path: Optional[str] = None
+    current_bpm: Optional[float] = None
+    current_camelot: Optional[str] = None
+    last_artist: Optional[str] = None
+    exclude_paths: list[str] = Field(default_factory=list)
+    limit: int = Field(default=5, ge=1, le=20)
+    bpm_min: Optional[float] = None
+    bpm_max: Optional[float] = None
+    shuffle_variety: bool = False
+
+
 _CAMELOT_RE = re.compile(r"^(\d{1,2})([AB])$", re.IGNORECASE)
 
 
@@ -454,92 +466,61 @@ def _camelot_score(c1: Optional[tuple[int, str]], c2: Optional[tuple[int, str]])
     return -18.0, ""
 
 
-@router.post("/audio/automix/pick")
-def pick_automix_tracks(
-    payload: AutoMixPickRequest,
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    """
-    Smart Auto-DJ track picker across the user's entire Loose Tracks library (no manual selection needed!).
-    Uses Camelot Wheel harmonic compatibility, ±4-6 BPM beatmatch proximity, gentle tempo build-up,
-    and artist diversity to choose seamless next tracks on demand.
-    """
-    played_set = set(payload.played_paths or [])
-    if payload.current_path:
-        played_set.add(payload.current_path)
-
-    # Fast scalar join from SQLite cache (avoids reading 2,500 files from disk or loading peaks_json)
-    rows = (
-        db.query(
-            LooseTrackCache.file_path,
-            LooseTrackCache.artist,
-            LooseTrackCache.title,
-            LooseTrackCache.file_name,
-            LooseTrackCache.format,
-            LooseTrackCache.duration_sec,
-            LooseTrackCache.quality_rank,
-            AudioAnalysisCache.bpm,
-            AudioAnalysisCache.camelot_key,
-            AudioAnalysisCache.musical_key,
-            AudioAnalysisCache.loudness_lufs,
-            AudioAnalysisCache.replaygain_db,
-            AudioAnalysisCache.true_peak_db,
-            AudioAnalysisCache.beat_offset_sec,
-            AudioAnalysisCache.mix_in_sec,
-            AudioAnalysisCache.mix_out_sec,
-            AudioAnalysisCache.is_transcode,
-            AudioAnalysisCache.ai_analyzed,
-            AudioAnalysisCache.cue_source,
+def _load_automix_candidates(
+    db: Session,
+    excluded_paths: set[str],
+    bpm_min: Optional[float] = None,
+    bpm_max: Optional[float] = None,
+) -> list[dict[str, Any]]:
+    """Fast scalar join from SQLite cache for Auto-DJ & Live Suggestions."""
+    def _query_rows():
+        return (
+            db.query(
+                LooseTrackCache.file_path,
+                LooseTrackCache.artist,
+                LooseTrackCache.title,
+                LooseTrackCache.file_name,
+                LooseTrackCache.format,
+                LooseTrackCache.duration_sec,
+                LooseTrackCache.quality_rank,
+                AudioAnalysisCache.bpm,
+                AudioAnalysisCache.camelot_key,
+                AudioAnalysisCache.musical_key,
+                AudioAnalysisCache.loudness_lufs,
+                AudioAnalysisCache.replaygain_db,
+                AudioAnalysisCache.true_peak_db,
+                AudioAnalysisCache.beat_offset_sec,
+                AudioAnalysisCache.mix_in_sec,
+                AudioAnalysisCache.mix_out_sec,
+                AudioAnalysisCache.is_transcode,
+                AudioAnalysisCache.ai_analyzed,
+                AudioAnalysisCache.cue_source,
+            )
+            .outerjoin(AudioAnalysisCache, LooseTrackCache.file_path == AudioAnalysisCache.file_path)
+            .all()
         )
-        .outerjoin(AudioAnalysisCache, LooseTrackCache.file_path == AudioAnalysisCache.file_path)
-        .all()
-    )
 
-    # If LooseTrackCache hasn't been populated yet, trigger a one-time scan so Auto-DJ works immediately
+    rows = _query_rows()
     if not rows:
         try:
             scan_loose_tracks_and_duplicates(db, force_refresh=False)
-            rows = (
-                db.query(
-                    LooseTrackCache.file_path,
-                    LooseTrackCache.artist,
-                    LooseTrackCache.title,
-                    LooseTrackCache.file_name,
-                    LooseTrackCache.format,
-                    LooseTrackCache.duration_sec,
-                    LooseTrackCache.quality_rank,
-                    AudioAnalysisCache.bpm,
-                    AudioAnalysisCache.camelot_key,
-                    AudioAnalysisCache.musical_key,
-                    AudioAnalysisCache.loudness_lufs,
-                    AudioAnalysisCache.replaygain_db,
-                    AudioAnalysisCache.true_peak_db,
-                    AudioAnalysisCache.beat_offset_sec,
-                    AudioAnalysisCache.mix_in_sec,
-                    AudioAnalysisCache.mix_out_sec,
-                    AudioAnalysisCache.is_transcode,
-                    AudioAnalysisCache.ai_analyzed,
-                    AudioAnalysisCache.cue_source,
-                )
-                .outerjoin(AudioAnalysisCache, LooseTrackCache.file_path == AudioAnalysisCache.file_path)
-                .all()
-            )
+            rows = _query_rows()
         except Exception:
             rows = []
 
     candidates: list[dict[str, Any]] = []
     for r in rows:
         fp = r[0]
-        if not fp or fp in played_set:
+        if not fp or fp in excluded_paths:
             continue
         dur = float(r[5] or 0.0)
         # Skip >18 min continuous mixes or ultra-short <60s skits/intros
         if dur > 1080.0 or (0.0 < dur < 60.0):
             continue
         bpm_val = float(r[7]) if r[7] is not None else None
-        if payload.bpm_min is not None and bpm_val is not None and bpm_val < payload.bpm_min:
+        if bpm_min is not None and bpm_val is not None and bpm_val < bpm_min:
             continue
-        if payload.bpm_max is not None and bpm_val is not None and bpm_val > payload.bpm_max:
+        if bpm_max is not None and bpm_val is not None and bpm_val > bpm_max:
             continue
         artist = (r[1] or "").strip()
         title = (r[2] or "").strip()
@@ -566,48 +547,189 @@ def pick_automix_tracks(
             "ai_analyzed": bool(r[17]),
             "cue_source": r[18] or "heuristic",
         })
+    return candidates
 
-    if not candidates:
-        return {"tracks": [], "pool_size": 0}
 
-    from app.services.transition_graph import lookup_transition_bonuses, normalize_track_key
-
-    cur_bpm = payload.current_bpm
-    cur_cam = _parse_camelot(payload.current_camelot)
-    cur_artist_raw = (payload.last_artist or "").strip()
+def _resolve_seed_metadata(
+    db: Session,
+    current_path: Optional[str],
+    current_bpm: Optional[float],
+    current_camelot: Optional[str],
+    last_artist: Optional[str],
+) -> tuple[Optional[float], Optional[tuple[int, str]], str, str]:
+    """Resolve seed track BPM, Camelot Key, Artist, and Title from cache or filename."""
+    cur_bpm = current_bpm
+    cur_cam = _parse_camelot(current_camelot)
+    cur_artist_raw = (last_artist or "").strip()
     cur_title_raw = ""
-    cur_artist_norm = cur_artist_raw.lower()
 
-    # Look up current track metadata (artist/title for DJ Transition Graph + BPM/Camelot fallback)
-    if payload.current_path:
+    if current_path:
         cached_lt = (
             db.query(LooseTrackCache.artist, LooseTrackCache.title, LooseTrackCache.file_name)
-            .filter(LooseTrackCache.file_path == payload.current_path)
+            .filter(LooseTrackCache.file_path == current_path)
             .first()
         )
         if cached_lt:
             cur_artist_raw = (cached_lt[0] or cur_artist_raw).strip()
             cur_title_raw = (cached_lt[1] or "").strip()
-            cur_artist_norm = cur_artist_raw.lower()
         elif not cur_title_raw:
-            stem = Path(payload.current_path).stem
-            if " - " in stem:
-                a_p, t_p = stem.split(" - ", 1)
+            stem = Path(current_path).stem
+            # Strip leading track numbers like "01 - " or "01. "
+            stem_clean = re.sub(r"^\d{1,3}[\s.\-_]+", "", stem).strip()
+            if " - " in stem_clean:
+                a_p, t_p = stem_clean.split(" - ", 1)
                 cur_artist_raw = cur_artist_raw or a_p.strip()
                 cur_title_raw = t_p.strip()
-                cur_artist_norm = cur_artist_raw.lower()
+            else:
+                cur_title_raw = stem_clean
 
-    if payload.current_path and (cur_bpm is None or cur_cam is None):
-        cached_cur = (
-            db.query(AudioAnalysisCache.bpm, AudioAnalysisCache.camelot_key)
-            .filter(AudioAnalysisCache.file_path == payload.current_path)
-            .first()
-        )
-        if cached_cur:
-            if cur_bpm is None and cached_cur[0] is not None:
-                cur_bpm = float(cached_cur[0])
-            if cur_cam is None and cached_cur[1]:
-                cur_cam = _parse_camelot(cached_cur[1])
+        if cur_bpm is None or cur_cam is None:
+            cached_cur = (
+                db.query(AudioAnalysisCache.bpm, AudioAnalysisCache.camelot_key)
+                .filter(AudioAnalysisCache.file_path == current_path)
+                .first()
+            )
+            if cached_cur:
+                if cur_bpm is None and cached_cur[0] is not None:
+                    cur_bpm = float(cached_cur[0])
+                if cur_cam is None and cached_cur[1]:
+                    cur_cam = _parse_camelot(cached_cur[1])
+
+    return cur_bpm, cur_cam, cur_artist_raw, cur_title_raw
+
+
+def _score_automix_candidates(
+    db: Session,
+    candidates: list[dict[str, Any]],
+    cur_bpm: Optional[float],
+    cur_cam: Optional[tuple[int, str]],
+    cur_artist_raw: str,
+    cur_title_raw: str,
+    jitter_max: float = 5.5,
+) -> list[tuple[float, int, dict[str, Any], str, list[dict[str, str]]]]:
+    """Score candidate tracks using DJ Transition Brain, Camelot Wheel, BPM proximity, and AI/DJ Cues."""
+    from app.services.transition_graph import lookup_transition_bonuses, normalize_track_key
+
+    cur_artist_norm = (cur_artist_raw or "").strip().lower()
+    dj_bonuses = lookup_transition_bonuses(db, cur_artist_raw, cur_title_raw) if cur_title_raw else {}
+
+    scored: list[tuple[float, int, dict[str, Any], str, list[dict[str, str]]]] = []
+    for c in candidates:
+        score = 0.0
+        reasons: list[str] = []
+        tags: list[dict[str, str]] = []
+
+        # 0) Learned DJ Transition Graph & Last.fm similarity bonus!
+        if dj_bonuses:
+            ck = normalize_track_key(c.get("artist") or "", c.get("title") or "")
+            t_hit = dj_bonuses.get(ck)
+            if not t_hit and "|" in ck:
+                t_hit = dj_bonuses.get("|" + ck.split("|", 1)[1])
+            if t_hit:
+                score += t_hit[0]
+                reasons.append(t_hit[1])
+                tags.append({"kind": "graph", "text": t_hit[1]})
+
+        # 1) Harmonic Camelot match
+        c_cam = _parse_camelot(c.get("camelot_key"))
+        if cur_cam and c_cam:
+            cs, cr = _camelot_score(cur_cam, c_cam)
+            score += cs
+            if cr:
+                reasons.append(cr)
+                tags.append({"kind": "key", "text": cr})
+        elif c_cam:
+            score += 4.0
+
+        # 2) BPM beatmatch proximity (tight ±4 BPM sounds like a real club DJ!)
+        c_bpm = c.get("bpm")
+        if cur_bpm and c_bpm:
+            diff = c_bpm - cur_bpm
+            adiff = abs(diff)
+            if adiff <= 1.2:
+                score += 56.0
+                lbl = f"{round(c_bpm)} BPM (Tight Lock)"
+                reasons.append(lbl)
+                tags.append({"kind": "bpm", "text": lbl})
+            elif adiff <= 2.8:
+                score += 46.0
+                lbl = f"{round(cur_bpm)}→{round(c_bpm)} BPM"
+                reasons.append(lbl)
+                tags.append({"kind": "bpm", "text": lbl})
+            elif adiff <= 4.5:
+                score += 32.0
+                lbl = f"{round(cur_bpm)}→{round(c_bpm)} BPM"
+                reasons.append(lbl)
+                tags.append({"kind": "bpm", "text": lbl})
+            elif adiff <= 7.0:
+                score += 14.0
+                lbl = f"{round(cur_bpm)}→{round(c_bpm)} BPM"
+                reasons.append(lbl)
+                tags.append({"kind": "bpm", "text": lbl})
+            else:
+                score -= min(80.0, adiff * 4.5)
+            # Subtle natural Trance energy progression (+0.5 to +2.5 BPM build-up)
+            if 0.0 <= diff <= 2.5 and cur_bpm < 140.0:
+                score += 6.0
+            elif -2.0 <= diff <= 0.0 and cur_bpm >= 140.0:
+                score += 5.0
+        elif c_bpm:
+            score += 6.0
+
+        # 3) Avoid same artist twice in a row
+        cand_artist_norm = (c.get("artist") or "").strip().lower()
+        if cur_artist_norm and cand_artist_norm and (
+            cand_artist_norm == cur_artist_norm
+            or cur_artist_norm in cand_artist_norm
+            or cand_artist_norm in cur_artist_norm
+        ):
+            score -= 55.0
+
+        # 4) Strongly prefer tracks with AI Structure/Downbeats or Manual/Rekordbox DJ Cues!
+        if c.get("ai_analyzed") or c.get("cue_source") in ("manual", "dj_tag", "ai_allin1"):
+            score += 28.0
+            reasons.append("AI/DJ Cues")
+            tags.append({"kind": "ai", "text": "AI/DJ Cues"})
+        elif c.get("mix_out_sec") is not None and c.get("beat_offset_sec") is not None:
+            score += 10.0
+        if c.get("quality_rank", 20) >= 80 and c.get("is_transcode") is not True:
+            score += 4.0
+
+        # Compute clean 0-99% display score before random jitter
+        # Typical max without graph is ~148 (54 key + 56 bpm + 6 prog + 28 AI + 4 lossless); with graph up to ~210+
+        if cur_bpm or cur_cam or dj_bonuses:
+            pct = int(round(max(25.0, min(99.0, 32.0 + (score / 150.0) * 64.0))))
+        else:
+            pct = int(round(max(50.0, min(92.0, 62.0 + (score / 60.0) * 28.0))))
+
+        final_score = score + (random.uniform(0.0, jitter_max) if jitter_max > 0 else 0.0)
+        scored.append((final_score, pct, c, " • ".join(reasons) if reasons else "Auto-DJ Match", tags))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return scored
+
+
+@router.post("/audio/automix/pick")
+def pick_automix_tracks(
+    payload: AutoMixPickRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Smart Auto-DJ track picker across the user's entire Loose Tracks library (no manual selection needed!).
+    Uses Camelot Wheel harmonic compatibility, ±4-6 BPM beatmatch proximity, gentle tempo build-up,
+    and artist diversity to choose seamless next tracks on demand.
+    """
+    played_set = set(payload.played_paths or [])
+    if payload.current_path:
+        played_set.add(payload.current_path)
+
+    candidates = _load_automix_candidates(db, played_set, payload.bpm_min, payload.bpm_max)
+    if not candidates:
+        return {"tracks": [], "pool_size": 0}
+
+    cur_bpm, cur_cam, cur_artist_raw, cur_title_raw = _resolve_seed_metadata(
+        db, payload.current_path, payload.current_bpm, payload.current_camelot, payload.last_artist
+    )
 
     picked: list[dict[str, Any]] = []
     remaining = candidates
@@ -628,7 +750,6 @@ def pick_automix_tracks(
                 if c["bpm"] and 115.0 <= c["bpm"] <= 148.0 and c["camelot_key"]
             ]
             seed_pool = ai_pool if len(ai_pool) >= 2 else (analyzed_pool if len(analyzed_pool) >= 5 else remaining)
-            # Prefer tracks that exist on disk
             random.shuffle(seed_pool)
             chosen = None
             for cand in seed_pool[:40]:
@@ -643,99 +764,23 @@ def pick_automix_tracks(
                 if chosen.get("bpm") and chosen.get("camelot_key")
                 else "Auto-DJ Opener"
             )
+            chosen["match_pct"] = 95
             picked.append(chosen)
             remaining = [c for c in remaining if c["file_path"] != chosen["file_path"]]
             cur_bpm = chosen.get("bpm")
             cur_cam = _parse_camelot(chosen.get("camelot_key"))
             cur_artist_raw = (chosen.get("artist") or "").strip()
             cur_title_raw = (chosen.get("title") or "").strip()
-            cur_artist_norm = cur_artist_raw.lower()
             continue
 
-        # Look up learned DJ Transitions & optional Last.fm similarity leaving the current track
-        dj_bonuses = lookup_transition_bonuses(db, cur_artist_raw, cur_title_raw) if cur_title_raw else {}
-
-        # Score all candidates against current track (DJ Transitions + Camelot Key + BPM Beatmatch + Energy Flow + Variety)
-        scored: list[tuple[float, dict[str, Any], str]] = []
-        for c in remaining:
-            score = 0.0
-            reasons: list[str] = []
-
-            # 0) Learned DJ Transition Graph & Last.fm similarity bonus!
-            if dj_bonuses:
-                ck = normalize_track_key(c.get("artist") or "", c.get("title") or "")
-                t_hit = dj_bonuses.get(ck)
-                if not t_hit and "|" in ck:
-                    t_hit = dj_bonuses.get("|" + ck.split("|", 1)[1])
-                if t_hit:
-                    score += t_hit[0]
-                    reasons.append(t_hit[1])
-
-            # 1) Harmonic Camelot match
-            c_cam = _parse_camelot(c.get("camelot_key"))
-            if cur_cam and c_cam:
-                cs, cr = _camelot_score(cur_cam, c_cam)
-                score += cs
-                if cr:
-                    reasons.append(cr)
-            elif c_cam:
-                score += 4.0
-
-            # 2) BPM beatmatch proximity (tight ±4 BPM sounds like a real club DJ!)
-            c_bpm = c.get("bpm")
-            if cur_bpm and c_bpm:
-                diff = c_bpm - cur_bpm
-                adiff = abs(diff)
-                if adiff <= 1.2:
-                    score += 56.0
-                    reasons.append(f"{round(c_bpm)} BPM (Tight Lock)")
-                elif adiff <= 2.8:
-                    score += 46.0
-                    reasons.append(f"{round(cur_bpm)}→{round(c_bpm)} BPM")
-                elif adiff <= 4.5:
-                    score += 32.0
-                    reasons.append(f"{round(cur_bpm)}→{round(c_bpm)} BPM")
-                elif adiff <= 7.0:
-                    score += 14.0
-                    reasons.append(f"{round(cur_bpm)}→{round(c_bpm)} BPM")
-                else:
-                    score -= min(80.0, adiff * 4.5)
-                # Subtle natural Trance energy progression (+0.5 to +2.5 BPM build-up)
-                if 0.0 <= diff <= 2.5 and cur_bpm < 140.0:
-                    score += 6.0
-                elif -2.0 <= diff <= 0.0 and cur_bpm >= 140.0:
-                    score += 5.0
-            elif c_bpm:
-                score += 6.0
-
-            # 3) Avoid same artist twice in a row
-            cand_artist_norm = (c.get("artist") or "").strip().lower()
-            if cur_artist_norm and cand_artist_norm and (
-                cand_artist_norm == cur_artist_norm
-                or cur_artist_norm in cand_artist_norm
-                or cand_artist_norm in cur_artist_norm
-            ):
-                score -= 55.0
-
-            # 4) Strongly prefer tracks with AI Structure/Downbeats or Manual/Rekordbox DJ Cues!
-            if c.get("ai_analyzed") or c.get("cue_source") in ("manual", "dj_tag", "ai_allin1"):
-                score += 28.0
-                reasons.append("AI/DJ Cues")
-            elif c.get("mix_out_sec") is not None and c.get("beat_offset_sec") is not None:
-                score += 10.0
-            if c.get("quality_rank", 20) >= 80 and c.get("is_transcode") is not True:
-                score += 4.0
-
-            # Small organic jitter so Auto-DJ stays fresh every session
-            score += random.uniform(0.0, 5.5)
-            scored.append((score, c, " • ".join(reasons) if reasons else "Auto-DJ Match"))
-
-        scored.sort(key=lambda x: x[0], reverse=True)
-        # Pick weighted random among top 10 valid existing tracks
+        scored = _score_automix_candidates(
+            db, remaining, cur_bpm, cur_cam, cur_artist_raw, cur_title_raw, jitter_max=5.5
+        )
+        # Pick weighted random among top 8 valid existing tracks
         top_valid = []
-        for sc, cand, rsn in scored[:30]:
+        for sc, pct, cand, rsn, _tags in scored[:30]:
             if Path(cand["file_path"]).exists():
-                top_valid.append((sc, cand, rsn))
+                top_valid.append((sc, pct, cand, rsn))
                 if len(top_valid) >= 8:
                     break
         if not top_valid:
@@ -743,11 +788,12 @@ def pick_automix_tracks(
 
         # Softmax-like positive weights favoring the very best harmonic+BPM matches
         min_sc = top_valid[-1][0]
-        weights = [max(1.0, (sc - min_sc + 4.0) ** 1.5) for sc, _, _ in top_valid]
+        weights = [max(1.0, (sc - min_sc + 4.0) ** 1.5) for sc, _, _, _ in top_valid]
         idx = random.choices(range(len(top_valid)), weights=weights, k=1)[0]
-        _, chosen, chosen_reason = top_valid[idx]
+        _, chosen_pct, chosen, chosen_reason = top_valid[idx]
         chosen = dict(chosen)
         chosen["match_reason"] = chosen_reason
+        chosen["match_pct"] = chosen_pct
         picked.append(chosen)
 
         remaining = [c for c in remaining if c["file_path"] != chosen["file_path"]]
@@ -755,9 +801,83 @@ def pick_automix_tracks(
         cur_cam = _parse_camelot(chosen.get("camelot_key")) or cur_cam
         cur_artist_raw = (chosen.get("artist") or "").strip()
         cur_title_raw = (chosen.get("title") or "").strip()
-        cur_artist_norm = cur_artist_raw.lower()
 
     return {"tracks": picked, "pool_size": len(candidates)}
+
+
+@router.post("/audio/automix/suggest")
+def suggest_automix_tracks(
+    payload: AutoMixSuggestRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Return the Top N best-matching next tracks (Camelot Key + BPM + DJ Transition Brain + AI Cues)
+    for the Live DJ Suggestions panel next to the player queue.
+    """
+    excluded = set(payload.exclude_paths or [])
+    if payload.current_path:
+        excluded.add(payload.current_path)
+
+    candidates = _load_automix_candidates(db, excluded, payload.bpm_min, payload.bpm_max)
+    cur_bpm, cur_cam, cur_artist_raw, cur_title_raw = _resolve_seed_metadata(
+        db, payload.current_path, payload.current_bpm, payload.current_camelot, payload.last_artist
+    )
+    seed_info = {
+        "file_path": payload.current_path or "",
+        "artist": cur_artist_raw,
+        "title": cur_title_raw,
+        "bpm": cur_bpm,
+        "camelot_key": f"{cur_cam[0]}{cur_cam[1]}" if cur_cam else "",
+    }
+    if not candidates:
+        return {"seed": seed_info, "suggestions": [], "pool_size": 0}
+
+    jitter = 16.0 if payload.shuffle_variety else 1.5
+    scored = _score_automix_candidates(
+        db, candidates, cur_bpm, cur_cam, cur_artist_raw, cur_title_raw, jitter_max=jitter
+    )
+
+    suggestions: list[dict[str, Any]] = []
+    seen_artists: set[str] = set()
+    # First pass: enforce artist variety among the top suggestions so the Top 5 isn't 5 tracks by the same artist
+    deferred: list[tuple[float, int, dict[str, Any], str, list[dict[str, str]]]] = []
+    scan_limit = min(len(scored), max(40, payload.limit * 8))
+    for item in scored[:scan_limit]:
+        sc, pct, cand, rsn, tags = item
+        if not Path(cand["file_path"]).exists():
+            continue
+        art_key = (cand.get("artist") or "").strip().lower()
+        if art_key and art_key in seen_artists:
+            deferred.append(item)
+            continue
+        if art_key:
+            seen_artists.add(art_key)
+        entry = dict(cand)
+        entry["match_score"] = round(sc, 1)
+        entry["match_pct"] = pct
+        entry["match_reason"] = rsn
+        entry["match_tags"] = tags
+        suggestions.append(entry)
+        if len(suggestions) >= payload.limit:
+            break
+
+    # Fallback pass if library is small and artist deduplication left fewer than limit
+    if len(suggestions) < payload.limit and deferred:
+        for sc, pct, cand, rsn, tags in deferred:
+            entry = dict(cand)
+            entry["match_score"] = round(sc, 1)
+            entry["match_pct"] = pct
+            entry["match_reason"] = rsn
+            entry["match_tags"] = tags
+            suggestions.append(entry)
+            if len(suggestions) >= payload.limit:
+                break
+
+    return {
+        "seed": seed_info,
+        "suggestions": suggestions,
+        "pool_size": len(candidates),
+    }
 
 
 # --- AI Music Structure (allin1_infer) & Manual / Rekordbox DJ Cuepoints ---

@@ -138,6 +138,13 @@ const playerState = {
   requestSeq: 0,
   dspDrawerOpen: false,
   dspDrawerTab: "automix",
+  queueDrawerOpen: false,
+  djSuggestions: [],
+  djSuggestionsSeedKey: "",
+  djSuggestionsLoading: false,
+  djSuggestAnchor: "current", // "current" | "tail"
+  queueShowHistory: false,
+  _dragQueueIdx: -1,
 };
 window.playerState = playerState;
 
@@ -151,7 +158,13 @@ function playQueue(tracks, startIndex = 0) {
   if (!valid.length) return;
   playerState.queue = valid;
   playerState.index = Math.max(0, Math.min(startIndex, valid.length - 1));
+  playerState.djSuggestionsSeedKey = "";
   _loadCurrentQueueTrack();
+  updatePlayerQueueButton();
+  if (playerState.queueDrawerOpen) {
+    renderQueueDrawer();
+    refreshDjSuggestions(false);
+  }
 }
 
 function playAudioPreview(filePath, label, format = "", bpm = null) {
@@ -375,6 +388,11 @@ async function _loadCurrentQueueTrack() {
   });
   _updatePlayerAnalysisBadges();
   _syncCueChapterTitle();
+  updatePlayerQueueButton();
+  if (playerState.queueDrawerOpen) {
+    playerState.djSuggestionsSeedKey = "";
+    renderQueueDrawer();
+  }
   drawWaveform();
 
   const desiredStart = Number(track.start_sec) || 0;
@@ -460,7 +478,12 @@ async function _loadCurrentQueueTrack() {
     }
     _updatePlayerAnalysisBadges();
     _syncMediaSessionMetadata();
+    updatePlayerQueueButton();
     if (playerState.dspDrawerOpen) renderDspDrawer();
+    if (playerState.queueDrawerOpen) {
+      renderQueueDrawer();
+      refreshDjSuggestions(false);
+    }
     drawWaveform();
 
     // Update visible BPM / Key / Transcode cells in open Album Drawer
@@ -875,6 +898,8 @@ function initWaveformPlayerEvents() {
             playerState.queue.push(picked);
             nextIdx = playerState.queue.length - 1;
             _syncCueChapterTitle();
+            updatePlayerQueueButton();
+            if (playerState.queueDrawerOpen) renderQueueDrawer();
           } else {
             return null;
           }
@@ -934,7 +959,13 @@ function initWaveformPlayerEvents() {
       _syncCueChapterTitle();
       _syncMediaSessionMetadata(true);
       _updatePlayButton();
+      updatePlayerQueueButton();
       if (playerState.dspDrawerOpen) renderDspDrawer();
+      if (playerState.queueDrawerOpen) {
+        playerState.djSuggestionsSeedKey = "";
+        renderQueueDrawer();
+        refreshDjSuggestions(false);
+      }
       drawWaveform();
     };
   }
@@ -1362,12 +1393,602 @@ function toggleDspDrawer(forceState = null, tab = null) {
   } else {
     playerState.dspDrawerOpen = Boolean(forceState);
   }
+  if (playerState.dspDrawerOpen && playerState.queueDrawerOpen) {
+    toggleQueueDrawer(false);
+  }
   const el = document.getElementById("dsp-drawer");
   if (!el) return;
   el.classList.toggle("hidden", !playerState.dspDrawerOpen);
   if (playerState.dspDrawerOpen) {
     renderDspDrawer();
   }
+}
+
+/* --- Up Next Queue, Live DJ Suggestions & Start DJ Radio --- */
+
+function updatePlayerQueueButton() {
+  const btn = document.getElementById("player-queue-btn");
+  if (!btn) return;
+  const upcomingCount = playerState.index >= 0 ? Math.max(0, playerState.queue.length - 1 - playerState.index) : 0;
+  btn.innerHTML = upcomingCount > 0 ? `&#128220; Up Next (${upcomingCount})` : `&#128220; Up Next`;
+  btn.classList.toggle("active-mode", playerState.queueDrawerOpen);
+}
+
+function toggleQueueDrawer(forceState = null) {
+  playerState.queueDrawerOpen = forceState === null ? !playerState.queueDrawerOpen : Boolean(forceState);
+  if (playerState.queueDrawerOpen && playerState.dspDrawerOpen) {
+    toggleDspDrawer(false);
+  }
+  const el = document.getElementById("queue-drawer");
+  if (!el) return;
+  el.classList.toggle("hidden", !playerState.queueDrawerOpen);
+  updatePlayerQueueButton();
+  if (playerState.queueDrawerOpen) {
+    renderQueueDrawer();
+    refreshDjSuggestions(false);
+  }
+}
+
+function _getSuggestionAnchorTrack() {
+  if (playerState.djSuggestAnchor === "tail" && playerState.queue.length > 0) {
+    return playerState.queue[playerState.queue.length - 1] || playerState.queue[playerState.index] || null;
+  }
+  return playerState.queue[playerState.index] || null;
+}
+
+function setDjSuggestAnchor(mode) {
+  playerState.djSuggestAnchor = mode === "tail" ? "tail" : "current";
+  playerState.djSuggestionsSeedKey = "";
+  renderQueueDrawer();
+  refreshDjSuggestions(false);
+}
+
+async function refreshDjSuggestions(shuffleVariety = false) {
+  const anchor = _getSuggestionAnchorTrack();
+  const isCurrentAnchor = anchor && anchor === playerState.queue[playerState.index];
+  const anchorBpm = isCurrentAnchor ? (playerState.bpm || anchor?.bpm || null) : (anchor?.bpm || null);
+  const anchorKey = isCurrentAnchor ? (playerState.camelotKey || anchor?.camelot_key || null) : (anchor?.camelot_key || null);
+  const seedKey = `${anchor?.file_path || ""}|${anchorBpm || ""}|${anchorKey || ""}|${playerState.djSuggestAnchor}|${playerState.queue.length}`;
+
+  if (!shuffleVariety && seedKey === playerState.djSuggestionsSeedKey && playerState.djSuggestions.length > 0) {
+    return;
+  }
+
+  playerState.djSuggestionsLoading = true;
+  if (playerState.queueDrawerOpen) renderQueueDrawer();
+
+  const excludeSet = new Set(playerState.queue.map((t) => t && t.file_path).filter(Boolean));
+  if (shuffleVariety) {
+    for (const prev of playerState.djSuggestions || []) {
+      if (prev && prev.file_path) excludeSet.add(prev.file_path);
+    }
+  }
+
+  const artistGuess =
+    anchor?.artist ||
+    (anchor?.label && anchor.label.includes(" — ") ? anchor.label.split(" — ")[0] : "");
+
+  try {
+    const res = await api("/api/audio/automix/suggest", {
+      method: "POST",
+      body: JSON.stringify({
+        current_path: anchor?.file_path || null,
+        current_bpm: anchorBpm,
+        current_camelot: anchorKey,
+        last_artist: artistGuess || null,
+        exclude_paths: Array.from(excludeSet).slice(-350),
+        limit: 5,
+        shuffle_variety: Boolean(shuffleVariety),
+      }),
+    });
+    playerState.djSuggestions = (res && Array.isArray(res.suggestions)) ? res.suggestions : [];
+    playerState.djSuggestionsSeedKey = seedKey;
+  } catch (err) {
+    console.warn("Live DJ suggestions failed:", err);
+    playerState.djSuggestions = [];
+  } finally {
+    playerState.djSuggestionsLoading = false;
+    if (playerState.queueDrawerOpen) renderQueueDrawer();
+  }
+}
+
+function _invalidateStandbyIfNextChanged() {
+  if (window.CompilarrEngine && typeof window.CompilarrEngine.invalidateStandbyPreload === "function") {
+    window.CompilarrEngine.invalidateStandbyPreload();
+  }
+}
+
+function queuePlayAt(idx) {
+  if (idx < 0 || idx >= playerState.queue.length) return;
+  playerState.index = idx;
+  playerState.djSuggestionsSeedKey = "";
+  _loadCurrentQueueTrack();
+  updatePlayerQueueButton();
+  if (playerState.queueDrawerOpen) {
+    renderQueueDrawer();
+    refreshDjSuggestions(false);
+  }
+}
+
+function queueMoveItem(fromIdx, toIdx) {
+  const minIdx = playerState.index + 1;
+  const maxIdx = playerState.queue.length - 1;
+  if (fromIdx < minIdx || fromIdx > maxIdx || toIdx < minIdx || toIdx > maxIdx || fromIdx === toIdx) return;
+  const [moved] = playerState.queue.splice(fromIdx, 1);
+  playerState.queue.splice(toIdx, 0, moved);
+  if (fromIdx === minIdx || toIdx === minIdx) {
+    _invalidateStandbyIfNextChanged();
+  }
+  _syncCueChapterTitle();
+  updatePlayerQueueButton();
+  if (playerState.queueDrawerOpen) renderQueueDrawer();
+}
+
+function queueRemoveItem(idx) {
+  const minIdx = playerState.index + 1;
+  if (idx < minIdx || idx >= playerState.queue.length) return;
+  playerState.queue.splice(idx, 1);
+  if (idx === minIdx) {
+    _invalidateStandbyIfNextChanged();
+  }
+  _syncCueChapterTitle();
+  updatePlayerQueueButton();
+  if (playerState.queueDrawerOpen) renderQueueDrawer();
+}
+
+function queueClearUpcoming() {
+  if (playerState.index < 0 || playerState.index >= playerState.queue.length - 1) return;
+  playerState.queue = playerState.queue.slice(0, playerState.index + 1);
+  _invalidateStandbyIfNextChanged();
+  _syncCueChapterTitle();
+  updatePlayerQueueButton();
+  if (playerState.queueDrawerOpen) {
+    playerState.djSuggestionsSeedKey = "";
+    renderQueueDrawer();
+    refreshDjSuggestions(false);
+  }
+}
+
+async function queueAutoFillMore(count = 3) {
+  const btn = document.getElementById("queue-autofill-btn");
+  const origText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Picking...";
+  }
+  try {
+    const tail = playerState.queue[playerState.queue.length - 1] || playerState.queue[playerState.index] || null;
+    const played = playerState.queue.map((t) => t && t.file_path).filter(Boolean).slice(-250);
+    const artistGuess = tail?.artist || (tail?.label && tail.label.includes(" — ") ? tail.label.split(" — ")[0] : "");
+    const res = await api("/api/audio/automix/pick", {
+      method: "POST",
+      body: JSON.stringify({
+        current_path: tail?.file_path || null,
+        current_bpm: (tail === playerState.queue[playerState.index] ? playerState.bpm : null) || tail?.bpm || null,
+        current_camelot: (tail === playerState.queue[playerState.index] ? playerState.camelotKey : null) || tail?.camelot_key || null,
+        last_artist: artistGuess || null,
+        played_paths: played,
+        count,
+      }),
+    });
+    const tracks = (res && res.tracks) || [];
+    if (!tracks.length) {
+      toast("No more matching tracks available in Loose Tracks.", "info");
+      return;
+    }
+    const hadNoUpcoming = playerState.index === playerState.queue.length - 1;
+    playerState.queue.push(...tracks);
+    if (hadNoUpcoming) _invalidateStandbyIfNextChanged();
+    _syncCueChapterTitle();
+    updatePlayerQueueButton();
+    if (playerState.queueDrawerOpen) {
+      playerState.djSuggestionsSeedKey = "";
+      renderQueueDrawer();
+      refreshDjSuggestions(false);
+    }
+    toast(`Added ${tracks.length} harmonic Auto-DJ track(s) to Up Next.`, "success");
+  } catch (err) {
+    toast(`Auto-Fill error: ${err.message}`, "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  }
+}
+
+function queueInsertSuggestion(sugIdx, position = "next") {
+  const sug = (playerState.djSuggestions || [])[sugIdx];
+  if (!sug || !sug.file_path) return;
+  const item = {
+    file_path: sug.file_path,
+    artist: sug.artist || "",
+    title: sug.title || "",
+    label: sug.label || `${sug.artist || ""} — ${sug.title || ""}`,
+    format: sug.format || "",
+    bpm: sug.bpm || null,
+    camelot_key: sug.camelot_key || "",
+    musical_key: sug.musical_key || "",
+    is_transcode: sug.is_transcode ?? null,
+    loudness_lufs: sug.loudness_lufs ?? null,
+    replaygain_db: sug.replaygain_db ?? null,
+    true_peak_db: sug.true_peak_db ?? null,
+    beat_offset_sec: sug.beat_offset_sec ?? null,
+    mix_in_sec: sug.mix_in_sec ?? null,
+    mix_out_sec: sug.mix_out_sec ?? null,
+    ai_analyzed: Boolean(sug.ai_analyzed),
+    cue_source: sug.cue_source || "heuristic",
+    match_reason: sug.match_reason || "",
+    match_pct: sug.match_pct || null,
+    is_mixed_album: false,
+  };
+
+  if (playerState.index < 0 || !playerState.queue.length) {
+    playQueue([item], 0);
+    return;
+  }
+
+  if (position === "next") {
+    playerState.queue.splice(playerState.index + 1, 0, item);
+    _invalidateStandbyIfNextChanged();
+    toast(`Queued next: ${item.label}`, "success");
+  } else {
+    const hadNoUpcoming = playerState.index === playerState.queue.length - 1;
+    playerState.queue.push(item);
+    if (hadNoUpcoming) _invalidateStandbyIfNextChanged();
+    toast(`Added to queue: ${item.label}`, "success");
+  }
+
+  playerState.djSuggestions.splice(sugIdx, 1);
+  _syncCueChapterTitle();
+  updatePlayerQueueButton();
+  if (playerState.queueDrawerOpen) {
+    renderQueueDrawer();
+    if (playerState.djSuggestions.length < 3) {
+      playerState.djSuggestionsSeedKey = "";
+      refreshDjSuggestions(false);
+    }
+  }
+}
+
+async function queueMixSuggestionNow(sugIdx) {
+  queueInsertSuggestion(sugIdx, "next");
+  await triggerDjMixNow();
+}
+
+function onQueueDragStart(e, idx) {
+  playerState._dragQueueIdx = idx;
+  e.dataTransfer.effectAllowed = "move";
+  try {
+    e.dataTransfer.setData("text/plain", String(idx));
+  } catch (_) {}
+  e.currentTarget.classList.add("dragging");
+}
+
+function onQueueDragOver(e, idx) {
+  if (playerState._dragQueueIdx < 0 || idx <= playerState.index) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "move";
+  e.currentTarget.classList.add("drag-over");
+}
+
+function onQueueDragLeave(e) {
+  e.currentTarget.classList.remove("drag-over");
+}
+
+function onQueueDrop(e, targetIdx) {
+  e.preventDefault();
+  e.currentTarget.classList.remove("drag-over");
+  const fromIdx = playerState._dragQueueIdx;
+  playerState._dragQueueIdx = -1;
+  if (fromIdx >= 0 && fromIdx !== targetIdx) {
+    queueMoveItem(fromIdx, targetIdx);
+  }
+}
+
+function onQueueDragEnd(e) {
+  playerState._dragQueueIdx = -1;
+  e.currentTarget.classList.remove("dragging");
+  document.querySelectorAll(".queue-row.drag-over").forEach((el) => el.classList.remove("drag-over"));
+}
+
+async function startDjRadioFromTrack(seedTrack, options = {}) {
+  if (!seedTrack || !seedTrack.file_path) return;
+  const keepPlayingCurrent = Boolean(options.keepPlayingCurrent);
+  const artistGuess =
+    seedTrack.artist ||
+    (seedTrack.label && seedTrack.label.includes(" — ") ? seedTrack.label.split(" — ")[0] : "");
+
+  toast(`📻 Building DJ Radio from ${seedTrack.label || seedTrack.title || "track"}...`, "info");
+  try {
+    const res = await api("/api/audio/automix/pick", {
+      method: "POST",
+      body: JSON.stringify({
+        current_path: seedTrack.file_path,
+        current_bpm: seedTrack.bpm || null,
+        current_camelot: seedTrack.camelot_key || null,
+        last_artist: artistGuess || null,
+        played_paths: [seedTrack.file_path],
+        count: 5,
+      }),
+    });
+    const followUps = (res && res.tracks) || [];
+    if (window.CompilarrEngine) {
+      window.CompilarrEngine.updateSettings({ mode: "automix", autoDj: true });
+      updatePlayerDspPills();
+    }
+
+    if (keepPlayingCurrent && playerState.index >= 0 && playerState.queue[playerState.index]?.file_path === seedTrack.file_path) {
+      playerState.queue = [
+        ...playerState.queue.slice(0, playerState.index + 1),
+        ...followUps,
+      ];
+      _invalidateStandbyIfNextChanged();
+      _syncCueChapterTitle();
+      updatePlayerQueueButton();
+      if (playerState.queueDrawerOpen) {
+        playerState.djSuggestionsSeedKey = "";
+        renderQueueDrawer();
+        refreshDjSuggestions(false);
+      }
+      toast(
+        followUps.length
+          ? `📻 DJ Radio active! Queued ${followUps.length} harmonic matches after current track.`
+          : "📻 DJ Radio enabled (Auto-DJ ON) — no additional Loose Tracks found.",
+        "success"
+      );
+      return;
+    }
+
+    const radioSeed = {
+      ...seedTrack,
+      is_mixed_album: false,
+      match_reason: "📻 DJ Radio Seed",
+    };
+    playQueue([radioSeed, ...followUps], 0);
+    toast(
+      followUps.length
+        ? `📻 DJ Radio started from ${radioSeed.label} (+${followUps.length} harmonic matches queued)!`
+        : `📻 DJ Radio started from ${radioSeed.label} (Auto-DJ ON).`,
+      "success"
+    );
+  } catch (err) {
+    toast(`DJ Radio error: ${err.message}`, "error");
+  }
+}
+
+function startDjRadioFromLoose(idx) {
+  const list = _getFilteredLooseTracks();
+  const t = list[idx];
+  if (!t) return;
+  startDjRadioFromTrack({
+    file_path: t.file_path,
+    artist: t.artist || "",
+    title: t.title || "",
+    label: `${t.artist} — ${t.title}`,
+    format: t.format || "",
+    bpm: t.bpm || null,
+    camelot_key: t.camelot_key || "",
+    musical_key: t.musical_key || "",
+    is_transcode: t.is_transcode ?? null,
+    loudness_lufs: t.loudness_lufs ?? null,
+    replaygain_db: t.replaygain_db ?? null,
+    beat_offset_sec: t.beat_offset_sec ?? null,
+    mix_in_sec: t.mix_in_sec ?? null,
+    mix_out_sec: t.mix_out_sec ?? null,
+    ai_analyzed: Boolean(t.ai_analyzed),
+    cue_source: t.cue_source || "heuristic",
+  });
+}
+
+function startDjRadioFromAlbum(releaseId, trackIdx) {
+  const queue = _albumQueues.get(releaseId) || [];
+  const t = queue[trackIdx];
+  if (!t) return;
+  startDjRadioFromTrack(t);
+}
+
+function startDjRadioFromCurrent() {
+  const cur = playerState.queue[playerState.index];
+  if (!cur) return startInfiniteAutoDj();
+  startDjRadioFromTrack(
+    {
+      ...cur,
+      bpm: playerState.bpm || cur.bpm || null,
+      camelot_key: playerState.camelotKey || cur.camelot_key || "",
+    },
+    { keepPlayingCurrent: true }
+  );
+}
+
+function renderQueueDrawer() {
+  const body = document.getElementById("queue-drawer-body");
+  const summaryEl = document.getElementById("queue-drawer-summary");
+  if (!body) return;
+
+  const cur = playerState.queue[playerState.index] || null;
+  const upcoming = playerState.index >= 0 ? playerState.queue.slice(playerState.index + 1) : [];
+  const history = playerState.index > 0 ? playerState.queue.slice(0, playerState.index) : [];
+
+  if (summaryEl) {
+    const autoOn = window.CompilarrEngine && (window.CompilarrEngine.settings.autoDj || window.CompilarrEngine.settings.mode === "automix");
+    summaryEl.textContent = `${upcoming.length} upcoming${history.length ? ` • ${history.length} played` : ""}${autoOn ? " • Auto-DJ ON" : ""}`;
+  }
+
+  const clearBtn = document.getElementById("queue-clear-btn");
+  if (clearBtn) clearBtn.disabled = upcoming.length === 0;
+
+  // Build Left Column: Current + Up Next Queue
+  const curBpm = playerState.bpm || cur?.bpm;
+  const curKey = playerState.camelotKey || cur?.camelot_key;
+  const currentRowHtml = cur
+    ? `
+      <div class="queue-row is-current">
+        <span style="color:var(--accent);font-size:0.86rem;flex-shrink:0;" title="Now Playing">&#9654;</span>
+        <div class="queue-row-main">
+          <div class="queue-row-title">${esc(cur.label || cur.file_path)}</div>
+          <div class="queue-row-sub">
+            <span class="badge badge-imported" style="font-size:0.65rem;padding:1px 5px;">NOW PLAYING</span>
+            ${curBpm ? `<span class="badge badge-downloading" style="font-size:0.66rem;padding:1px 5px;">${Math.round(curBpm)} BPM</span>` : ""}
+            ${curKey ? `<span class="badge badge-unmixed" style="font-size:0.66rem;padding:1px 5px;">${esc(curKey)}</span>` : ""}
+            ${playerState.aiAnalyzed || cur.ai_analyzed ? `<span title="AI TrackSense mapped">&#129504;</span>` : ""}
+          </div>
+        </div>
+      </div>
+    `
+    : `<div class="muted" style="font-size:0.8rem;padding:10px 4px;">No track playing yet. Click <strong>Start Auto DJ</strong> or pick a track!</div>`;
+
+  const upcomingRowsHtml = upcoming.length
+    ? upcoming
+        .map((t, offset) => {
+          const absIdx = playerState.index + 1 + offset;
+          const isImmediateNext = offset === 0;
+          const canUp = offset > 0;
+          const canDown = offset < upcoming.length - 1;
+          return `
+            <div
+              class="queue-row ${isImmediateNext ? "is-next" : ""}"
+              draggable="true"
+              ondragstart="onQueueDragStart(event, ${absIdx})"
+              ondragover="onQueueDragOver(event, ${absIdx})"
+              ondragleave="onQueueDragLeave(event)"
+              ondrop="onQueueDrop(event, ${absIdx})"
+              ondragend="onQueueDragEnd(event)"
+            >
+              <span class="queue-drag-handle" title="Drag to reorder">&#8942;&#8942;</span>
+              <div class="queue-row-main" onclick="queuePlayAt(${absIdx})" title="Click to play now">
+                <div class="queue-row-title">
+                  <span class="muted" style="font-size:0.74rem;margin-right:4px;">${offset + 1}.</span>${esc(t.label || t.file_path)}
+                </div>
+                <div class="queue-row-sub">
+                  ${isImmediateNext ? `<span class="badge badge-downloading" style="font-size:0.64rem;padding:1px 5px;">UP NEXT</span>` : ""}
+                  ${t.bpm ? `<span>${Math.round(t.bpm)} BPM</span>` : ""}
+                  ${t.camelot_key ? `<span class="badge badge-unmixed" style="font-size:0.65rem;padding:1px 5px;">${esc(t.camelot_key)}</span>` : ""}
+                  ${t.ai_analyzed ? `<span title="AI Cues">&#129504;</span>` : ""}
+                  ${t.match_reason ? `<span class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:210px;" title="${esc(t.match_reason)}">${esc(t.match_reason)}</span>` : ""}
+                </div>
+              </div>
+              <div class="queue-row-actions">
+                ${isImmediateNext ? `<button class="queue-mini-btn primary" onclick="triggerDjMixNow()" title="Start beatmatched DJ transition into this track right now">&#127899;</button>` : ""}
+                <button class="queue-mini-btn" ${canUp ? "" : "disabled"} onclick="queueMoveItem(${absIdx}, ${absIdx - 1})" title="Move up">&#9650;</button>
+                <button class="queue-mini-btn" ${canDown ? "" : "disabled"} onclick="queueMoveItem(${absIdx}, ${absIdx + 1})" title="Move down">&#9660;</button>
+                <button class="queue-mini-btn danger" onclick="queueRemoveItem(${absIdx})" title="Skip / Remove from queue">&times;</button>
+              </div>
+            </div>
+          `;
+        })
+        .join("")
+    : `<div class="muted" style="font-size:0.79rem;padding:12px 6px;text-align:center;">
+        Queue is empty after this track. Pick from <strong>Live DJ Suggestions</strong> on the right or click <strong>+ Auto-Fill 3</strong>!
+      </div>`;
+
+  const historyHtml = history.length
+    ? `
+      <div class="queue-history-toggle">
+        <button class="btn btn-sm" style="width:100%;font-size:0.74rem;" onclick="playerState.queueShowHistory = !playerState.queueShowHistory; renderQueueDrawer();">
+          ${playerState.queueShowHistory ? "&#9652; Hide" : "&#9662; Show"} Previously Played (${history.length})
+        </button>
+        ${
+          playerState.queueShowHistory
+            ? `<div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;">
+                ${history
+                  .map(
+                    (t, hIdx) => `
+                  <div class="queue-row is-history" onclick="queuePlayAt(${hIdx})" style="cursor:pointer;padding:5px 8px;">
+                    <div class="queue-row-main">
+                      <div class="queue-row-title" style="font-size:0.76rem;">${esc(t.label || t.file_path)}</div>
+                    </div>
+                    <span class="muted" style="font-size:0.7rem;">${t.bpm ? `${Math.round(t.bpm)} BPM` : ""} ${esc(t.camelot_key || "")}</span>
+                  </div>
+                `
+                  )
+                  .join("")}
+              </div>`
+            : ""
+        }
+      </div>
+    `
+    : "";
+
+  // Build Right Column: Top 5 Live DJ Suggestions
+  const anchorTrack = _getSuggestionAnchorTrack();
+  const anchorLabel = anchorTrack ? (anchorTrack.label || anchorTrack.title || "Current Track") : "Library";
+
+  let suggestionsHtml = "";
+  if (playerState.djSuggestionsLoading) {
+    suggestionsHtml = `<div class="muted" style="font-size:0.8rem;padding:18px 8px;text-align:center;">Scoring Camelot Key, BPM &amp; DJ Transition Brain...</div>`;
+  } else if (!playerState.djSuggestions.length) {
+    suggestionsHtml = `<div class="muted" style="font-size:0.8rem;padding:18px 8px;text-align:center;">No suggestions found yet. Make sure Loose Tracks have been scanned.</div>`;
+  } else {
+    suggestionsHtml = playerState.djSuggestions
+      .map((s, sIdx) => {
+        const pct = typeof s.match_pct === "number" ? s.match_pct : 80;
+        const pctCls = pct >= 85 ? "" : "mid";
+        const tags = Array.isArray(s.match_tags) && s.match_tags.length
+          ? s.match_tags.slice(0, 3).map((tg) => `<span class="suggest-tag ${esc(tg.kind || "")}">${esc(tg.text)}</span>`).join("")
+          : s.match_reason
+            ? `<span class="suggest-tag">${esc(s.match_reason)}</span>`
+            : "";
+        return `
+          <div class="suggest-card">
+            <div class="queue-row-main" style="cursor:default;">
+              <div class="queue-row-title" title="${esc(s.label)}">
+                <span class="suggest-pct ${pctCls}">${pct}%</span>
+                <span style="margin-left:5px;">${esc(s.label)}</span>
+              </div>
+              <div class="queue-row-sub" style="margin-top:4px;">
+                ${s.bpm ? `<span class="badge badge-downloading" style="font-size:0.65rem;padding:1px 5px;">${Math.round(s.bpm)} BPM</span>` : ""}
+                ${s.camelot_key ? `<span class="badge badge-unmixed" style="font-size:0.65rem;padding:1px 5px;">${esc(s.camelot_key)}</span>` : ""}
+                ${tags}
+              </div>
+            </div>
+            <div class="queue-row-actions">
+              <button class="queue-mini-btn primary" onclick="queueInsertSuggestion(${sIdx}, 'next')" title="Insert as immediate next track (Deck B)">+ Next</button>
+              <button class="queue-mini-btn" onclick="queueInsertSuggestion(${sIdx}, 'end')" title="Append to end of Up Next queue">+ End</button>
+              <button class="queue-mini-btn" onclick="queueMixSuggestionNow(${sIdx})" title="Queue next &amp; immediately trigger beatmatched DJ transition!">&#127899;</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  body.innerHTML = `
+    <div class="queue-drawer-grid">
+      <div class="queue-col">
+        <div class="queue-col-head">
+          <span class="queue-col-title">&#127925; Queue &amp; Deck Order</span>
+          <span class="muted" style="font-size:0.71rem;">Drag &#8942;&#8942; or use &#9650;/&#9660; to reorder</span>
+        </div>
+        <div class="queue-list">
+          ${currentRowHtml}
+          ${upcomingRowsHtml}
+        </div>
+        ${historyHtml}
+      </div>
+
+      <div class="queue-col">
+        <div class="queue-col-head">
+          <div>
+            <div class="queue-col-title">&#10024; Live DJ Suggestions (Top 5)</div>
+            <div class="muted" style="font-size:0.7rem;margin-top:2px;max-width:290px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(anchorLabel)}">
+              Matching: <strong>${esc(anchorLabel)}</strong>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:4px;">
+            <div class="pill-group" style="gap:2px;">
+              <button class="pill-btn ${playerState.djSuggestAnchor === "current" ? "active" : ""}" style="padding:2px 7px;font-size:0.69rem;" onclick="setDjSuggestAnchor('current')" title="Suggest tracks that mix best out of the currently playing track">Current</button>
+              <button class="pill-btn ${playerState.djSuggestAnchor === "tail" ? "active" : ""}" style="padding:2px 7px;font-size:0.69rem;" onclick="setDjSuggestAnchor('tail')" title="Suggest tracks that mix best after the last track in your Up Next queue">Queue End</button>
+            </div>
+            <button class="queue-mini-btn" onclick="refreshDjSuggestions(true)" title="Fetch 5 fresh harmonic alternatives">&#128260;</button>
+          </div>
+        </div>
+        <div class="queue-list">
+          ${suggestionsHtml}
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 function switchDspDrawerTab(tab) {
@@ -2815,8 +3436,15 @@ function renderTrackDrawerContent(bodyEl, data, seriesId, entryKind) {
               return `
                 <tr class="${rowCls}">
                   <td style="font-family:monospace;">${esc(t.number || "—")}</td>
-                  <td>
-                    ${qIdx >= 0 ? `<button class="btn btn-sm" onclick="playAlbumTrack(${data.release_id}, ${qIdx})" title="Play from here">&#9654;</button>` : "—"}
+                  <td style="white-space:nowrap;">
+                    ${
+                      qIdx >= 0
+                        ? `<div style="display:flex;gap:4px;align-items:center;">
+                            <button class="btn btn-sm" onclick="playAlbumTrack(${data.release_id}, ${qIdx})" title="Play from here">&#9654;</button>
+                            ${!albumIsMixed ? `<button class="btn btn-sm btn-radio-mini" onclick="startDjRadioFromAlbum(${data.release_id}, ${qIdx})" title="Start Harmonic DJ Radio from this track">&#128251;</button>` : ""}
+                           </div>`
+                        : "—"
+                    }
                   </td>
                   <td>${esc(t.artist)}</td>
                   <td>
@@ -5335,8 +5963,11 @@ function paintLooseTable(preserveScroll = false, savedY = 0) {
                   <span class="badge badge-${esc(t.duplicate_status)}">${statusLabel}</span> ${groupTag}
                   ${t.duplicate_status !== "unique" && t.recommended_keep ? `<div style="margin-top:4px;"><span class="badge badge-keep">&#9733; Keep Best</span></div>` : ""}
                 </td>
-                <td>
-                  <button class="btn btn-sm" onclick="playLooseTrackAt(${idx})" title="Play from here">&#9654;</button>
+                <td style="white-space:nowrap;">
+                  <div style="display:flex;gap:4px;align-items:center;">
+                    <button class="btn btn-sm" onclick="playLooseTrackAt(${idx})" title="Play from here">&#9654;</button>
+                    <button class="btn btn-sm btn-radio-mini" onclick="startDjRadioFromLoose(${idx})" title="Start Harmonic DJ Radio from this track (auto-queues 5 matched tracks + Auto-DJ)">&#128251;</button>
+                  </div>
                 </td>
                 <td>
                   <div style="font-weight:600;">
@@ -7947,6 +8578,7 @@ document.getElementById("audio-bar-close").addEventListener("click", () => {
     player.src = "";
   }
   toggleDspDrawer(false);
+  toggleQueueDrawer(false);
   document.getElementById("audio-bar").classList.add("hidden");
   _syncMediaSessionPlaybackState();
 });

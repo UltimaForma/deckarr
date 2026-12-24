@@ -1,4 +1,4 @@
-# Deckarr v2.11.0
+# Deckarr v2.12.0
 
 **Deckarr** is a self-hosted `*arr` music manager and Dual-Deck AI DJ player built specifically for **trance, techno & electronic music**: Mix Series (**Mixed + Unmixed**), Compilations, Artist Albums, **Loose Tracks** curation with Chromaprint duplicate detection, **AI TrackSense structure analysis**, **Multi-Style DJ Automix**, and a **DJ Transition Brain**.
 
@@ -25,7 +25,7 @@
   - Direct Bypass, 0 ms Gapless (enabled automatically for Mixed albums without IN/OUT cues), Crossfade, EBU R128 ReplayGain (`-14` / `-16 LUFS`, `-1.0 dBTP` headroom), 10-Band EQ with automatic headroom guard, Bauer Crossfeed, 4× oversampled True-Peak Soft-Clipper (zero clipping), **Media Session API** (hardware media keys + lockscreen artwork), and installable **PWA Desktop Window**.
   - **Full-Width TrackSense Wavebar** with color-coded song sections (`Intro`, `Groove`, `Buildup`, `Drop`, `Break`, `Outro`), direct `[ IN` / `OUT ]` cue controls, Serato/Rekordbox XML cue import, and **multi-core CPU or optional NVIDIA CUDA GPU AI analysis** in 3 modes (`⚡ Ultra-Fast Librosa`, `🧠 Deep AI harmonix-fold0`, `🧠 Deep AI Max harmonix-all`).
   - **Smooth Beatmatching & 6 DJ Automix Transition Styles:** Silent Pre-Roll Glide-Lock beatmatching (with live beatmatch telemetry) and `🧠 Smart Auto`, `🎛 Bass-Swap`, `🌊 Echo Out (3/4b DJM)`, `🎚 Dual Filter Blend`, `⚡ Drop-Swap`, `✨ Breakdown Wash`.
-  - **🎧 DJ Transition Brain:** Learns real DJ transitions from your own Mix Series / `.cue` sheets, pasted tracklists (1001Tracklists / YouTube / SoundCloud), and optionally Last.fm.
+  - **🎧 DJ Transition Brain, Up Next Queue & Live DJ Suggestions:** Learns real DJ transitions from your own Mix Series / `.cue` sheets, pasted tracklists (1001Tracklists / YouTube / SoundCloud), and optionally Last.fm — powering an interactive **Up Next Queue** (drag-and-drop/↑↓ reorder, skip, `+ Auto-Fill 3`), **Top 5 Live DJ Suggestions** (`+ Next`, `+ End`, instant `🎛 Mix`), and 1-click **`📻 Start DJ Radio`** from any track in Web UI and Desktop Player.
 - **💻 Deckarr Desktop Player (Windows, [`desktop/`](desktop/README.md)):** Lightweight native Windows player (Tauri v2 + Rust) connecting to your Deckarr server (hybrid "Plex + Plexamp" architecture), featuring **WASAPI Shared & Exclusive (Bit-Perfect)** output for DAC/Amp setups, 64-bit float DSP, **5 ms Lookahead 4× True-Peak Limiter**, sample-accurate Dual-Deck DJ Automix, System Tray, and Windows SMTC hardware media keys.
 - **16 Trance & Audiophile Themes** + live log viewer (`Settings → 📋 Logs`) with automatic API-key masking.
 - **Full `*arr` Stack + Automated Import:** Prowlarr 1-click sync, Torznab, Newznab, Soulseek (`slskd`), SABnzbd, NZBGet, qBittorrent, Transmission, automatic post-processing into the right library folder + download client cleanup, automatic fallback search on failed downloads, and Plex Auto-Sync.

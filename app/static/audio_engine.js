@@ -749,6 +749,30 @@
       this.applyDeckReplayGain(active, active.meta);
     }
 
+    invalidateStandbyPreload() {
+      // Never disturb an active transition or silent pre-roll lock!
+      if (this.isTransitioning || this.isPreSyncing) return false;
+      this.standbyReady = false;
+      this.standbySeeked = false;
+      this.standbyStartSec = 0.0;
+      this.standbyPreRollSec = 0.0;
+      this.standbyQueueIndex = -1;
+      this.standbyMeta = null;
+      this.transitionNextLabel = "";
+      this.transitionNextReason = "";
+      this._preloadRequestedForIdx = -1;
+      if (this.ctx) {
+        const standby = this.getStandbyDeck();
+        if (standby) {
+          standby.audio.pause();
+          standby.audio.removeAttribute("src");
+          this._resetDeckStrip(standby, 0.0);
+        }
+      }
+      if (this.onTransitionStatus) this.onTransitionStatus("");
+      return true;
+    }
+
     togglePlayPause() {
       this.ensureContext();
       const active = this.getActiveDeck();

@@ -4,16 +4,23 @@
 
 ### 🎧 Live DJ & Mixing Experience
 - [ ] **Dual-Deck Stacked Waveforms during Transitions:** As soon as a DJ transition begins, display Deck B directly underneath Deck A on the TrackSense wavebar (djay Pro 6-style) so both track sections and live Bass-Swap / Echo Out automation are visible together.
-- [ ] **"Up Next" Queue & Live DJ Suggestions:** Expandable panel next to the player showing upcoming Auto-DJ tracks (reorder/skip) + Top 5 best-matching next tracks (Camelot Key + BPM + DJ Transition Brain).
 - [ ] **Energy Score (1–10) & DJ Set Arc:** Automatic energy level per track (like Mixed In Key) + configurable set progression for Auto-DJ (*Warm-Up*, *Peak-Time*, *Wave*, *Afterhours*).
 - [ ] **Live Mix Recording (`🔴 Rec Mix` + `.cue` Tracklist):** Record an Auto-DJ session as a continuous mix with automatic `.cue` timestamps for playback in the car or Plexamp.
 
 ### 🎵 Library, Export & Controls
-- [ ] **"Start DJ Radio from this Track" & Smart Crates:** Launch a harmonic DJ set with 1 click from any track + saved smart filter crates (BPM/Key/Year/FLAC/AI).
+- [ ] **Smart Crates:** Saved smart filter crates (BPM/Key/Year/FLAC/AI) for quick harmonic sets and library curation.
 - [ ] **Rekordbox XML & M3U8 Export:** Export all analyzed BPMs, Camelot Keys, AI downbeats, and IN/OUT cuepoints to `rekordbox.xml` / `.m3u8`.
 
 ### 💻 Windows Desktop Player (Hybrid "Plex + Plexamp" Model)
 - [ ] **Phase 3 — Expandable Dual-Deck DJ Mode & Hardware:** Switch with 1 click from listening player to full Dual-Deck DJ view (stacked waveforms, EQ/faders), 4-channel **Master + Headphone Cue** routing, and **USB-MIDI** controller support (including a ready-to-use mapping for Pioneer/AlphaTheta **DDJ-FLX4**).
+
+## Completed in v2.12.0
+- [x] **"Up Next" Queue & Live DJ Suggestions (`loose_tracks.py`, `audio_engine.js`, `index.html`, `app.js`, `styles.css`, `desktop/ui/`):**
+  - Added `POST /api/audio/automix/suggest` sharing the Auto-DJ scoring engine (DJ Transition Brain + Camelot Wheel harmonic compatibility + BPM beatmatch proximity + AI/DJ Cues + artist diversity) to return the **Top 5 best-matching next tracks** with match percentages (`%`) and color-coded reason tags.
+  - Added an expandable **`📜 Up Next`** slide-up panel in the Web UI (and upgraded the Desktop Player **Wachtrij** view + player bar pill) with **drag-and-drop & ↑/↓ reordering**, skip/remove, **`+ Auto-Fill 3`**, collapsible played history, and live Deck B standby preload invalidation (`invalidateStandbyPreload()`) whenever the immediate next track changes.
+  - Live DJ Suggestions let you toggle matching against the **Current** track or **Queue End**, refresh fresh alternatives (`🔄`), and add any suggestion with **`+ Next`**, **`+ End`**, or instant beatmatched **`🎛 Mix`**.
+- [x] **1-Click "Start DJ Radio from this Track" (`app.js`, `desktop/ui/app.js`):**
+  - Added a **`📻`** DJ Radio button directly on every track row in **Loose Tracks** and unmixed **Albums / Series / Compilations**, plus a **`📻 DJ Radio`** button in the Up Next header to seamlessly seed a harmonic 5-track Auto-DJ queue after the currently playing track without interrupting playback.
 
 ## Completed in v2.11.0
 - [x] **True Club-DJ Transitions — Mids & Highs In First + Crisp Bar-1 Bass-Drop (`app/static/audio_engine.js`, `desktop/src-tauri/src/audio/engine.rs`, `desktop/src-tauri/src/audio/mod.rs`, `desktop/ui/app.js`):**

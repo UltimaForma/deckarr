@@ -8,9 +8,9 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Deckarr" />
-  <link rel="manifest" href="/manifest.webmanifest?v=2.11.0" />
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2.11.0" />
-  <link rel="apple-touch-icon" href="/static/icon-192.png?v=2.11.0" />
+  <link rel="manifest" href="/manifest.webmanifest?v=2.12.0" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2.12.0" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png?v=2.12.0" />
   <script>
     (function () {
       try {
@@ -22,7 +22,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=2.11.0" />
+  <link rel="stylesheet" href="/static/styles.css?v=2.12.0" />
 </head>
 <body>
   <div class="app-shell">
@@ -142,7 +142,7 @@
           <span>Indexers / Clients</span>
           <strong id="stat-stack">0 / 0</strong>
         </div>
-        <div class="version-line" id="app-version">v2.11.0</div>
+        <div class="version-line" id="app-version">v2.12.0</div>
       </div>
     </aside>
 
@@ -196,6 +196,23 @@
     <div class="dsp-drawer-body" id="dsp-drawer-body"></div>
   </div>
 
+  <!-- Collapsible Up Next Queue & Live DJ Suggestions Drawer -->
+  <div class="queue-drawer hidden" id="queue-drawer">
+    <div class="queue-drawer-header">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <strong>&#128220; Up Next &amp; Live DJ Suggestions</strong>
+        <span class="muted" id="queue-drawer-summary" style="font-size:0.78rem;"></span>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <button class="btn btn-sm" id="queue-radio-cur-btn" onclick="startDjRadioFromCurrent()" title="Start a harmonic Auto-DJ Radio set seeded from the currently playing track">&#128251; DJ Radio</button>
+        <button class="btn btn-sm" id="queue-autofill-btn" onclick="queueAutoFillMore(3)" title="Append 3 harmonically matched Auto-DJ tracks to the queue">+ Auto-Fill 3</button>
+        <button class="btn btn-sm" id="queue-clear-btn" onclick="queueClearUpcoming()" title="Clear all upcoming tracks after the current track">Clear Up Next</button>
+        <button class="btn-icon" onclick="toggleQueueDrawer(false)" title="Close Up Next panel">&times;</button>
+      </div>
+    </div>
+    <div class="queue-drawer-body" id="queue-drawer-body"></div>
+  </div>
+
   <!-- Full-Width djay Pro TrackSense Dual-Deck Waveform Audio Player -->
   <div class="audio-bar hidden" id="audio-bar">
     <audio id="audio-player" preload="auto" crossorigin="anonymous"></audio>
@@ -234,6 +251,7 @@
         <button class="btn btn-sm player-dsp-pill player-cue-in" onclick="saveCurrentTrackCue('in')" title="Set Mix-IN cuepoint at current playhead (or Shift+Click anywhere on waveform)">[ IN</button>
         <button class="btn btn-sm player-dsp-pill player-cue-out" onclick="saveCurrentTrackCue('out')" title="Set Mix-OUT cuepoint at current playhead (or Alt+Click anywhere on waveform)">OUT ]</button>
         <button class="btn btn-sm player-dsp-pill player-mix-now" id="player-mix-now-btn" onclick="triggerDjMixNow()" title="Start a live Beatmatched Bass-Swap DJ transition into the next track on the very next downbeat!">&#127899; Mix Now</button>
+        <button class="btn btn-sm player-dsp-pill" id="player-queue-btn" onclick="toggleQueueDrawer()" title="Open Up Next Queue &amp; Live DJ Suggestions (Camelot Key + BPM + Transition Brain)">&#128220; Up Next</button>
         <button class="btn btn-sm player-dsp-pill" id="player-mode-btn" onclick="toggleDspDrawer(null, 'automix')" title="Configure Gapless, Crossfade &amp; DJ Automix (Beatmatch + Bass-Swap)">Gapless</button>
         <button class="btn btn-sm player-dsp-pill" id="player-dsp-btn" onclick="toggleDspDrawer(null, 'eq')" title="Open 10-Band EQ, ReplayGain, Crossfeed &amp; Direct Bypass">EQ / DSP</button>
         <button class="player-btn" id="player-mute" title="Mute / Unmute">&#128266;</button>
@@ -261,8 +279,8 @@
   <!-- Toast notifications -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="/static/audio_engine.js?v=2.11.0"></script>
-  <script src="/static/app.js?v=2.11.0"></script>
+  <script src="/static/audio_engine.js?v=2.12.0"></script>
+  <script src="/static/app.js?v=2.12.0"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", function () {
