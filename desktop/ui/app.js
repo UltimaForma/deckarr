@@ -45,6 +45,9 @@
     looseBpmMax: "",
     looseKey: "",
     looseEnergy: "",
+    smartCrates: [],
+    smartCratesLoaded: false,
+    activeSmartCrateId: null,
     setArc: localStorage.getItem(LS_SET_ARC) || "auto",
     devices: [],
     audioSettings: null,
@@ -1657,16 +1660,69 @@
     }
   }
 
+  function trackMatchesDesktopCrate(t, crate) {
+    if (!crate) return true;
+    const q = String(crate.search || "").trim().toLowerCase();
+    if (q && !`${t.artist || ""} ${t.title || ""} ${t.file_name || ""}`.toLowerCase().includes(q)) return false;
+    if (crate.bpm_min !== null && crate.bpm_min !== undefined && crate.bpm_min !== "") {
+      if (!t.bpm || Number(t.bpm) < Number(crate.bpm_min)) return false;
+    }
+    if (crate.bpm_max !== null && crate.bpm_max !== undefined && crate.bpm_max !== "") {
+      if (!t.bpm || Number(t.bpm) > Number(crate.bpm_max)) return false;
+    }
+    if (crate.energy_min !== null && crate.energy_min !== undefined && crate.energy_min !== "") {
+      const e = Number(t.energy_score);
+      if (!Number.isFinite(e) || e < Number(crate.energy_min)) return false;
+    }
+    if (crate.energy_max !== null && crate.energy_max !== undefined && crate.energy_max !== "") {
+      const e = Number(t.energy_score);
+      if (!Number.isFinite(e) || e > Number(crate.energy_max)) return false;
+    }
+    const keyRaw = String(crate.camelot_key || "").trim().toLowerCase();
+    if (keyRaw) {
+      const toks = keyRaw.split(/[,;/\s]+/).map((s) => s.trim()).filter(Boolean);
+      const ck = String(t.camelot_key || "").trim().toLowerCase();
+      const mk = String(t.musical_key || "").trim().toLowerCase();
+      if (!toks.some((tok) => tok === ck || (tok.length >= 2 && mk.includes(tok)))) return false;
+    }
+    if (crate.flac_only) {
+      const fmt = String(t.format || "").toUpperCase();
+      const fp = String(t.file_path || "").toLowerCase();
+      if (!fmt.includes("FLAC") && !fp.endsWith(".flac") && !fp.endsWith(".wav") && !fp.endsWith(".aiff") && !fp.endsWith(".alac")) return false;
+    }
+    if (crate.ai_only) {
+      if (!t.ai_analyzed && !["ai_allin1", "manual", "dj_tag"].includes(t.cue_source)) return false;
+    }
+    if (crate.exclude_transcodes && t.is_transcode === true) return false;
+    return true;
+  }
+
+  async function loadDesktopSmartCrates() {
+    if (!appState.serverConnected) return;
+    try {
+      const res = await api("/api/smart-crates");
+      appState.smartCrates = (res && Array.isArray(res.crates)) ? res.crates : [];
+      appState.smartCratesLoaded = true;
+      if (appState.activeView === "loose") renderCurrentView();
+    } catch (_) {}
+  }
+
   function getFilteredLoose() {
     const q = (appState.searchQuery || "").trim().toLowerCase();
     const minB = parseFloat(appState.looseBpmMin);
     const maxB = parseFloat(appState.looseBpmMax);
     const keyF = (appState.looseKey || "").trim().toUpperCase();
+    const activeCrate = appState.smartCrates.find((c) => c.id === appState.activeSmartCrateId) || null;
     return appState.looseTracks.filter((t) => {
+      if (activeCrate && !trackMatchesDesktopCrate(t, activeCrate)) return false;
       if (q && !`${t.artist} ${t.title} ${t.file_name || ""}`.toLowerCase().includes(q)) return false;
       if (!isNaN(minB) && (!t.bpm || t.bpm < minB)) return false;
       if (!isNaN(maxB) && (!t.bpm || t.bpm > maxB)) return false;
-      if (keyF && (t.camelot_key || "").toUpperCase() !== keyF) return false;
+      if (keyF) {
+        const toks = keyF.split(/[,;/\s]+/).map((s) => s.trim()).filter(Boolean);
+        const ck = (t.camelot_key || "").toUpperCase();
+        if (!toks.some((tok) => ck.includes(tok))) return false;
+      }
       if (appState.looseEnergy && appState.looseEnergy.includes("-")) {
         const [eMin, eMax] = appState.looseEnergy.split("-").map((v) => parseInt(v, 10));
         const e = Number(t.energy_score);
@@ -1704,14 +1760,21 @@
     document.getElementById("btn-loose-dj").onclick = async () => {
       const list = getFilteredLoose();
       if (!list.length) return;
+      const activeCrate = appState.smartCrates.find((c) => c.id === appState.activeSmartCrateId) || null;
+      if (activeCrate && activeCrate.set_arc) {
+        setDesktopSetArc(activeCrate.set_arc);
+      }
       await syncAudioSettings({ mode: "automix", auto_dj: true });
       const q = list.slice(0, 100).map(mapLooseToQueueItem);
-      toast(`🎛 DJ Set gestart (${q.length} tracks)`, "success");
+      toast(`🎛 DJ Set gestart${activeCrate ? ` (${activeCrate.name})` : ""} — ${q.length} tracks`, "success");
       playQueue(q, 0);
     };
 
     if (!appState.looseLoaded && !appState.looseLoading && !appState.looseError) {
       loadLooseTracks(false);
+    }
+    if (!appState.smartCratesLoaded && appState.serverConnected) {
+      loadDesktopSmartCrates();
     }
 
     paintLooseTable(container);
@@ -1760,8 +1823,25 @@
     }
     const curPath = appState.queue[appState.queueIndex]?.file_path || "";
     const visible = list.slice(0, 400);
+    const cratesHtml = appState.smartCrates.length
+      ? `
+        <div class="desktop-crates-bar">
+          <button class="desktop-crate-pill ${!appState.activeSmartCrateId ? "active" : ""}" data-crate-id="">
+            &#128230; Alle Tracks <span class="desktop-crate-cnt">${appState.looseTracks.length}</span>
+          </button>
+          ${appState.smartCrates
+            .map((c) => {
+              const cnt = appState.looseTracks.reduce((acc, t) => acc + (trackMatchesDesktopCrate(t, c) ? 1 : 0), 0);
+              const act = appState.activeSmartCrateId === c.id;
+              return `<button class="desktop-crate-pill ${act ? "active" : ""}" data-crate-id="${esc(c.id)}">${esc(c.icon || "📦")} ${esc(c.name)} <span class="desktop-crate-cnt">${cnt}</span></button>`;
+            })
+            .join("")}
+        </div>
+      `
+      : "";
 
     container.innerHTML = `
+      ${cratesHtml}
       <div class="panel" style="padding:8px 12px;">
         <table class="track-table">
           <thead>
@@ -1797,6 +1877,12 @@
       </div>
     `;
 
+    container.querySelectorAll("[data-crate-id]").forEach((btn) => {
+      btn.onclick = () => {
+        appState.activeSmartCrateId = btn.dataset.crateId || null;
+        paintLooseTable(container);
+      };
+    });
     container.querySelectorAll("tr[data-l-idx]").forEach((tr) => {
       tr.onclick = (e) => {
         if (e.target.closest("[data-loose-radio]")) return;

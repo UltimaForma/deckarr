@@ -1162,3 +1162,41 @@ body.dj-mixing-active .toast-container {
   0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45); }
   50% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0.0); }
 }
+
+/* Smart Crates Strip (Desktop Loose Tracks) */
+.desktop-crates-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.desktop-crate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-2);
+  color: var(--text-main);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.desktop-crate-pill:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.desktop-crate-pill.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(0, 212, 255, 0.14);
+}
+.desktop-crate-cnt {
+  font-size: 0.68rem;
+  opacity: 0.8;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+}

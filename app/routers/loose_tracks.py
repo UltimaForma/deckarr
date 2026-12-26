@@ -1401,7 +1401,7 @@ def build_cue_sheet_text(
 
 def _get_recorded_mixes_dir(db: Session) -> Path:
     from app.config import config as app_config
-    from app.services.settings_store import get_setting
+    from app.utils import get_setting
 
     music_root = Path(get_setting(db, "music_dir", str(app_config.music_dir)) or str(app_config.music_dir))
     target = music_root / "Recorded Mixes"
@@ -1605,3 +1605,251 @@ def download_recorded_mix_file(
     if target.suffix.lower() not in (AUDIO_EXTENSIONS | {".cue", ".txt"}):
         raise HTTPException(status_code=400, detail="Unsupported file type")
     return FileResponse(str(target), filename=target.name)
+
+
+# --- Smart Crates & Rekordbox XML / M3U8 Export ---
+
+_SMART_CRATES_SETTING_KEY = "smart_crates_json"
+
+_DEFAULT_SMART_CRATES: list[dict[str, Any]] = [
+    {
+        "id": "peak-time-trance",
+        "name": "Peak-Time Trance",
+        "icon": "🔥",
+        "search": "",
+        "bpm_min": 136,
+        "bpm_max": 144,
+        "camelot_key": "",
+        "energy_min": 8,
+        "energy_max": 10,
+        "flac_only": False,
+        "ai_only": False,
+        "exclude_transcodes": True,
+        "set_arc": "peak_time",
+    },
+    {
+        "id": "warm-up-deep",
+        "name": "Warm-Up & Deep",
+        "icon": "🌅",
+        "search": "",
+        "bpm_min": 118,
+        "bpm_max": 129,
+        "camelot_key": "",
+        "energy_min": 4,
+        "energy_max": 6,
+        "flac_only": False,
+        "ai_only": False,
+        "exclude_transcodes": True,
+        "set_arc": "warmup",
+    },
+    {
+        "id": "ai-lossless-ready",
+        "name": "AI TrackSense FLAC",
+        "icon": "🧠",
+        "search": "",
+        "bpm_min": None,
+        "bpm_max": None,
+        "camelot_key": "",
+        "energy_min": None,
+        "energy_max": None,
+        "flac_only": True,
+        "ai_only": True,
+        "exclude_transcodes": True,
+        "set_arc": "auto",
+    },
+    {
+        "id": "afterhours-chill",
+        "name": "Afterhours Chill",
+        "icon": "🌙",
+        "search": "",
+        "bpm_min": None,
+        "bpm_max": None,
+        "camelot_key": "",
+        "energy_min": 1,
+        "energy_max": 4,
+        "flac_only": False,
+        "ai_only": False,
+        "exclude_transcodes": False,
+        "set_arc": "afterhours",
+    },
+]
+
+
+def _load_smart_crates(db: Session) -> list[dict[str, Any]]:
+    from app.utils import get_setting, set_setting
+
+    raw = get_setting(db, _SMART_CRATES_SETTING_KEY, "")
+    if not raw:
+        set_setting(db, _SMART_CRATES_SETTING_KEY, json.dumps(_DEFAULT_SMART_CRATES))
+        db.commit()
+        return [dict(c) for c in _DEFAULT_SMART_CRATES]
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return [c for c in parsed if isinstance(c, dict) and c.get("id") and c.get("name")]
+    except Exception:
+        pass
+    return [dict(c) for c in _DEFAULT_SMART_CRATES]
+
+
+def _save_smart_crates(db: Session, crates: list[dict[str, Any]]) -> None:
+    from app.utils import set_setting
+
+    set_setting(db, _SMART_CRATES_SETTING_KEY, json.dumps(crates))
+    db.commit()
+
+
+class SmartCrateSaveRequest(BaseModel):
+    id: Optional[str] = None
+    name: str = Field(..., min_length=1, max_length=80)
+    icon: str = Field(default="📦", max_length=8)
+    search: str = ""
+    bpm_min: Optional[float] = None
+    bpm_max: Optional[float] = None
+    camelot_key: str = ""
+    energy_min: Optional[int] = Field(default=None, ge=1, le=10)
+    energy_max: Optional[int] = Field(default=None, ge=1, le=10)
+    flac_only: bool = False
+    ai_only: bool = False
+    exclude_transcodes: bool = False
+    set_arc: str = "auto"
+
+
+class ExportTracksRequest(BaseModel):
+    file_paths: list[str] = Field(default_factory=list)
+    playlist_name: str = Field(default="Deckarr Collection", max_length=120)
+    path_prefix_from: str = ""
+    path_prefix_to: str = ""
+    include_smart_crates: bool = True
+    harmonic_sort: bool = False
+
+
+@router.get("/smart-crates")
+def get_smart_crates_endpoint(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """List all saved Smart Crates (synced across Web UI & Desktop Player)."""
+    return {"crates": _load_smart_crates(db)}
+
+
+@router.post("/smart-crates")
+def save_smart_crate_endpoint(
+    payload: SmartCrateSaveRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Create or update a Smart Crate filter definition."""
+    crates = _load_smart_crates(db)
+    name_clean = payload.name.strip()
+    if not name_clean:
+        raise HTTPException(status_code=400, detail="Crate name cannot be empty.")
+
+    slug_base = re.sub(r"[^a-z0-9]+", "-", name_clean.lower()).strip("-") or "crate"
+    crate_id = (payload.id or "").strip()
+    if not crate_id:
+        existing_ids = {c.get("id") for c in crates}
+        crate_id = slug_base
+        n = 2
+        while crate_id in existing_ids:
+            crate_id = f"{slug_base}-{n}"
+            n += 1
+
+    arc = (payload.set_arc or "auto").strip().lower()
+    if arc not in _VALID_SET_ARCS:
+        arc = "auto"
+
+    entry = {
+        "id": crate_id,
+        "name": name_clean,
+        "icon": (payload.icon or "📦").strip()[:4] or "📦",
+        "search": (payload.search or "").strip(),
+        "bpm_min": payload.bpm_min,
+        "bpm_max": payload.bpm_max,
+        "camelot_key": (payload.camelot_key or "").strip(),
+        "energy_min": payload.energy_min,
+        "energy_max": payload.energy_max,
+        "flac_only": bool(payload.flac_only),
+        "ai_only": bool(payload.ai_only),
+        "exclude_transcodes": bool(payload.exclude_transcodes),
+        "set_arc": arc,
+    }
+
+    updated = False
+    for i, c in enumerate(crates):
+        if c.get("id") == crate_id:
+            crates[i] = entry
+            updated = True
+            break
+    if not updated:
+        crates.append(entry)
+
+    _save_smart_crates(db, crates)
+    return {"ok": True, "crate": entry, "crates": crates}
+
+
+@router.delete("/smart-crates/{crate_id}")
+def delete_smart_crate_endpoint(
+    crate_id: str,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Delete a saved Smart Crate."""
+    crates = _load_smart_crates(db)
+    remaining = [c for c in crates if c.get("id") != crate_id]
+    if len(remaining) == len(crates):
+        raise HTTPException(status_code=404, detail="Smart Crate not found.")
+    _save_smart_crates(db, remaining)
+    return {"ok": True, "crates": remaining}
+
+
+@router.post("/audio/export/rekordbox")
+def export_rekordbox_xml_endpoint(
+    payload: ExportTracksRequest,
+    db: Session = Depends(get_db),
+) -> Response:
+    """Export analyzed BPM, Camelot Keys, Energy Stars, AI Downbeats, IN/OUT Cues & Smart Crates as rekordbox.xml."""
+    from app.services.dj_cues import export_rekordbox_xml
+
+    crates = _load_smart_crates(db) if payload.include_smart_crates else []
+    xml_text, count = export_rekordbox_xml(
+        db=db,
+        file_paths=payload.file_paths or None,
+        playlist_name=payload.playlist_name or "Deckarr Collection",
+        path_prefix_from=payload.path_prefix_from,
+        path_prefix_to=payload.path_prefix_to,
+        smart_crates=crates,
+    )
+    safe_name = re.sub(r"[^A-Za-z0-9._ -]+", "_", payload.playlist_name or "deckarr_rekordbox").strip(" _") or "deckarr_rekordbox"
+    fname = f"{safe_name}.xml" if not safe_name.lower().endswith(".xml") else safe_name
+    return Response(
+        content=xml_text.encode("utf-8"),
+        media_type="application/xml; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{fname}"',
+            "X-Deckarr-Track-Count": str(count),
+        },
+    )
+
+
+@router.post("/audio/export/m3u8")
+def export_m3u8_endpoint(
+    payload: ExportTracksRequest,
+    db: Session = Depends(get_db),
+) -> Response:
+    """Export tracks as a UTF-8 #EXTM3U (.m3u8) playlist with optional harmonic sorting & path remapping."""
+    from app.services.dj_cues import export_m3u8_playlist
+
+    m3u_text, count = export_m3u8_playlist(
+        db=db,
+        file_paths=payload.file_paths or None,
+        playlist_name=payload.playlist_name or "Deckarr Playlist",
+        path_prefix_from=payload.path_prefix_from,
+        path_prefix_to=payload.path_prefix_to,
+        harmonic_sort=bool(payload.harmonic_sort),
+    )
+    safe_name = re.sub(r"[^A-Za-z0-9._ -]+", "_", payload.playlist_name or "deckarr_playlist").strip(" _") or "deckarr_playlist"
+    fname = f"{safe_name}.m3u8" if not safe_name.lower().endswith(".m3u8") else safe_name
+    return Response(
+        content=m3u_text.encode("utf-8"),
+        media_type="audio/x-mpegurl; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{fname}"',
+            "X-Deckarr-Track-Count": str(count),
+        },
+    )

@@ -3169,3 +3169,65 @@ body.dj-mixing-active .queue-drawer {
   font-weight: 600;
   min-width: 46px;
 }
+
+/* Smart Crates Strip (Loose Tracks) */
+.smart-crates-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 0 0 11px;
+  margin-bottom: 11px;
+  border-bottom: 1px solid var(--border);
+}
+
+.smart-crates-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+
+.crate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-body);
+  color: var(--text-main);
+  font-size: 0.77rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, color 0.14s;
+}
+
+.crate-pill:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.crate-pill.active {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-body));
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.crate-pill-cnt {
+  font-size: 0.69rem;
+  opacity: 0.8;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.smart-crates-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}

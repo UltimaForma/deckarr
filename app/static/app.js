@@ -5640,6 +5640,7 @@ async function renderLooseTracks(forceReload = false) {
     <div class="kpi-grid" id="loose-kpi-grid"></div>
 
     <div class="panel">
+      <div class="smart-crates-bar" id="loose-crates-bar"></div>
       <div class="loose-toolbar">
         <div class="loose-toolbar-filters">
           <input type="text" id="loose-search-input" placeholder="Search artist, title, or filename..." style="flex:1;min-width:190px;max-width:290px;" />
@@ -5681,8 +5682,9 @@ async function renderLooseTracks(forceReload = false) {
   document.getElementById("loose-search-input").addEventListener("input", () => paintLooseTable(false));
   document.getElementById("loose-bpm-min").addEventListener("input", () => paintLooseTable(false));
   document.getElementById("loose-bpm-max").addEventListener("input", () => paintLooseTable(false));
-  document.getElementById("loose-key-filter").addEventListener("input", () => paintLooseTable(false));
-  document.getElementById("loose-energy-filter").addEventListener("change", () => paintLooseTable(false));
+  document.getElementById("loose-key-filter").addEventListener("input", () => { _activeSmartCrateId = null; _renderSmartCratesBar(); paintLooseTable(false); });
+  document.getElementById("loose-energy-filter").addEventListener("change", () => { _activeSmartCrateId = null; _renderSmartCratesBar(); paintLooseTable(false); });
+  loadSmartCratesUI();
   refreshLooseReportUI(false);
   pollLooseFingerprintStatus();
   pollLooseAnalysisStatus();
@@ -5733,6 +5735,9 @@ function _renderLooseToolsMenu() {
     <button class="tools-dropdown-item" onclick="closeLooseToolsMenu();openRekordboxImportModal()">
       <span>&#128229; Import Rekordbox XML Cues</span>
     </button>
+    <button class="tools-dropdown-item" onclick="closeLooseToolsMenu();openExportDjModal()">
+      <span>&#128228; Export Rekordbox XML / M3U8</span>
+    </button>
 
     <div class="tools-dropdown-sep"></div>
     <div class="tools-dropdown-section">Filters &amp; Batch Actions</div>
@@ -5775,6 +5780,447 @@ function setLooseFilterUI(nextFilter) {
   refreshLooseReportUI(false);
 }
 
+let _smartCrates = [];
+let _activeSmartCrateId = null;
+
+function _trackMatchesSmartCrate(t, crate) {
+  if (!crate) return true;
+  const q = String(crate.search || "").trim().toLowerCase();
+  if (q) {
+    const hay = `${t.artist || ""} ${t.title || ""} ${t.file_name || ""}`.toLowerCase();
+    if (!hay.includes(q)) return false;
+  }
+  if (crate.bpm_min !== null && crate.bpm_min !== undefined && crate.bpm_min !== "") {
+    if (t.bpm === null || t.bpm === undefined || Number(t.bpm) < Number(crate.bpm_min)) return false;
+  }
+  if (crate.bpm_max !== null && crate.bpm_max !== undefined && crate.bpm_max !== "") {
+    if (t.bpm === null || t.bpm === undefined || Number(t.bpm) > Number(crate.bpm_max)) return false;
+  }
+  if (crate.energy_min !== null && crate.energy_min !== undefined && crate.energy_min !== "") {
+    const e = Number(t.energy_score);
+    if (!Number.isFinite(e) || e < Number(crate.energy_min)) return false;
+  }
+  if (crate.energy_max !== null && crate.energy_max !== undefined && crate.energy_max !== "") {
+    const e = Number(t.energy_score);
+    if (!Number.isFinite(e) || e > Number(crate.energy_max)) return false;
+  }
+  const keyRaw = String(crate.camelot_key || "").trim().toLowerCase();
+  if (keyRaw) {
+    const toks = keyRaw.split(/[,;/\s]+/).map((s) => s.trim()).filter(Boolean);
+    const ck = String(t.camelot_key || "").trim().toLowerCase();
+    const mk = String(t.musical_key || "").trim().toLowerCase();
+    if (!toks.some((tok) => tok === ck || (tok.length >= 2 && mk.includes(tok)))) return false;
+  }
+  if (crate.flac_only) {
+    const fmt = String(t.format || "").toUpperCase();
+    const fp = String(t.file_path || "").toLowerCase();
+    if (!fmt.includes("FLAC") && !fp.endsWith(".flac") && !fp.endsWith(".wav") && !fp.endsWith(".aiff") && !fp.endsWith(".alac")) {
+      return false;
+    }
+  }
+  if (crate.ai_only) {
+    if (!t.ai_analyzed && !["ai_allin1", "manual", "dj_tag"].includes(t.cue_source)) return false;
+  }
+  if (crate.exclude_transcodes && t.is_transcode === true) return false;
+  return true;
+}
+
+async function loadSmartCratesUI() {
+  try {
+    const res = await api("/api/smart-crates");
+    _smartCrates = (res && Array.isArray(res.crates)) ? res.crates : [];
+  } catch (_) {
+    _smartCrates = [];
+  }
+  _renderSmartCratesBar();
+}
+
+function _renderSmartCratesBar() {
+  const bar = document.getElementById("loose-crates-bar");
+  if (!bar) return;
+  const allTracks = (_looseReport && _looseReport.tracks) || [];
+  const activeCrate = _smartCrates.find((c) => c.id === _activeSmartCrateId) || null;
+
+  const pillsHtml = [
+    `<button type="button" class="crate-pill ${!activeCrate ? "active" : ""}" onclick="selectSmartCrate(null)">&#128230; All Tracks <span class="crate-pill-cnt">${allTracks.length}</span></button>`,
+    ..._smartCrates.map((c) => {
+      const cnt = allTracks.reduce((acc, t) => acc + (_trackMatchesSmartCrate(t, c) ? 1 : 0), 0);
+      const active = activeCrate && activeCrate.id === c.id;
+      return `<button type="button" class="crate-pill ${active ? "active" : ""}" onclick="selectSmartCrate(${jsStr(c.id)})" title="${esc(c.name)}">${esc(c.icon || "📦")} ${esc(c.name)} <span class="crate-pill-cnt">${cnt}</span></button>`;
+    }),
+  ].join("");
+
+  const activeActions = activeCrate
+    ? `
+      <button class="btn btn-sm btn-primary" onclick="playActiveSmartCrate()" title="Start harmonic DJ set from this Smart Crate (with its configured DJ Set Arc)">&#127911; Mix Crate</button>
+      <button class="btn btn-sm" onclick="openExportDjModal('visible')" title="Export this Smart Crate as Rekordbox XML or M3U8">&#128228; Export</button>
+      <button class="btn btn-sm" onclick="openSmartCrateModal(${jsStr(activeCrate.id)})" title="Edit this Smart Crate">&#9998;</button>
+      <button class="btn btn-sm btn-danger" onclick="deleteSmartCrateUI(${jsStr(activeCrate.id)})" title="Delete this Smart Crate">&times;</button>
+    `
+    : `<button class="btn btn-sm" onclick="openExportDjModal('visible')" title="Export Loose Tracks as Rekordbox XML or M3U8">&#128228; Export</button>`;
+
+  bar.innerHTML = `
+    <div class="smart-crates-pills">${pillsHtml}</div>
+    <div class="smart-crates-actions">
+      ${activeActions}
+      <button class="btn btn-sm" onclick="openSmartCrateModal(null)" title="Save current filter rules as a reusable Smart Crate">+ Save Crate</button>
+    </div>
+  `;
+}
+
+function selectSmartCrate(crateId) {
+  _activeSmartCrateId = crateId || null;
+  const crate = _smartCrates.find((c) => c.id === _activeSmartCrateId) || null;
+  const qEl = document.getElementById("loose-search-input");
+  const minBEl = document.getElementById("loose-bpm-min");
+  const maxBEl = document.getElementById("loose-bpm-max");
+  const keyEl = document.getElementById("loose-key-filter");
+  const engEl = document.getElementById("loose-energy-filter");
+
+  if (crate) {
+    if (qEl) qEl.value = crate.search || "";
+    if (minBEl) minBEl.value = crate.bpm_min ?? "";
+    if (maxBEl) maxBEl.value = crate.bpm_max ?? "";
+    if (keyEl) keyEl.value = crate.camelot_key || "";
+    if (engEl) {
+      const rangeStr = crate.energy_min && crate.energy_max ? `${crate.energy_min}-${crate.energy_max}` : "";
+      engEl.value = ["1-4", "5-6", "7-8", "9-10"].includes(rangeStr) ? rangeStr : "";
+    }
+  } else {
+    if (qEl) qEl.value = "";
+    if (minBEl) minBEl.value = "";
+    if (maxBEl) maxBEl.value = "";
+    if (keyEl) keyEl.value = "";
+    if (engEl) engEl.value = "";
+  }
+  _looseRenderLimit = 250;
+  _renderSmartCratesBar();
+  paintLooseTable(false);
+}
+
+function playActiveSmartCrate() {
+  const crate = _smartCrates.find((c) => c.id === _activeSmartCrateId) || null;
+  const list = _getFilteredLooseTracks();
+  if (!list.length) return toast("No tracks match this Smart Crate yet.", "info");
+  const sorted = typeof window.sortQueueHarmonically === "function" ? window.sortQueueHarmonically(list) : list;
+  const queue = sorted.map((t) => ({
+    file_path: t.file_path,
+    artist: t.artist || "",
+    title: t.title || "",
+    label: `${t.artist} — ${t.title}`,
+    format: t.format || "",
+    bpm: t.bpm || null,
+    camelot_key: t.camelot_key || "",
+    musical_key: t.musical_key || "",
+    energy_score: t.energy_score ?? null,
+    is_transcode: t.is_transcode ?? null,
+    loudness_lufs: t.loudness_lufs ?? null,
+    replaygain_db: t.replaygain_db ?? null,
+    beat_offset_sec: t.beat_offset_sec ?? null,
+    mix_in_sec: t.mix_in_sec ?? null,
+    mix_out_sec: t.mix_out_sec ?? null,
+    ai_analyzed: Boolean(t.ai_analyzed),
+    cue_source: t.cue_source || "heuristic",
+  }));
+  if (window.CompilarrEngine) {
+    const patch = { mode: "automix", autoDj: true };
+    if (crate && crate.set_arc) patch.setArc = crate.set_arc;
+    window.CompilarrEngine.updateSettings(patch);
+    updatePlayerDspPills();
+  }
+  toast(`🎧 Mixing Smart Crate "${crate ? crate.name : "Filtered"}" (${queue.length} harmonic tracks)!`, "success");
+  playQueue(queue, 0);
+}
+
+function openSmartCrateModal(editId = null) {
+  const existing = editId ? _smartCrates.find((c) => c.id === editId) : null;
+  const energySel = document.getElementById("loose-energy-filter")?.value || "";
+  const [curEMin, curEMax] = energySel.includes("-") ? energySel.split("-").map((v) => parseInt(v, 10)) : ["", ""];
+
+  const c = existing || {
+    id: "",
+    name: "",
+    icon: "🔥",
+    search: document.getElementById("loose-search-input")?.value || "",
+    bpm_min: document.getElementById("loose-bpm-min")?.value || "",
+    bpm_max: document.getElementById("loose-bpm-max")?.value || "",
+    camelot_key: document.getElementById("loose-key-filter")?.value || "",
+    energy_min: curEMin,
+    energy_max: curEMax,
+    flac_only: false,
+    ai_only: false,
+    exclude_transcodes: true,
+    set_arc: _getActiveSetArc(),
+  };
+
+  openModal(
+    existing ? `✎ Edit Smart Crate — ${existing.name}` : "📦 New Smart Crate",
+    "Smart Crates dynamically match tracks across your Loose Tracks library and sync to Desktop Player & Rekordbox XML.",
+    `
+      <div style="display:grid;grid-template-columns:76px 1fr;gap:10px;margin-bottom:10px;">
+        <div>
+          <label style="display:block;font-size:0.77rem;color:var(--text-muted);margin-bottom:4px;">Icon</label>
+          <input type="text" id="sc-icon" value="${esc(c.icon || "📦")}" maxlength="4" style="width:100%;text-align:center;" />
+        </div>
+        <div>
+          <label style="display:block;font-size:0.77rem;color:var(--text-muted);margin-bottom:4px;">Crate Name</label>
+          <input type="text" id="sc-name" value="${esc(c.name || "")}" placeholder="e.g. Peak-Time 138 BPM (8A-10A)" style="width:100%;" />
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:10px;">
+        <div>
+          <label style="display:block;font-size:0.77rem;color:var(--text-muted);margin-bottom:4px;">BPM Min</label>
+          <input type="number" id="sc-bpm-min" value="${c.bpm_min ?? ""}" placeholder="e.g. 134" style="width:100%;" />
+        </div>
+        <div>
+          <label style="display:block;font-size:0.77rem;color:var(--text-muted);margin-bottom:4px;">BPM Max</label>
+          <input type="number" id="sc-bpm-max" value="${c.bpm_max ?? ""}" placeholder="e.g. 142" style="width:100%;" />
+        </div>
+        <div>
+          <label style="display:block;font-size:0.77rem;color:var(--text-muted);margin-bottom:4px;">Camelot Key(s)</label>
+          <input type="text" id="sc-key" value="${esc(c.camelot_key || "")}" placeholder="e.g. 8A, 9A, 7A" style="width:100%;" />
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:10px;">
+        <div>
+          <label style="display:block;font-size:0.77rem;color:var(--text-muted);margin-bottom:4px;">Energy Min (1–10)</label>
+          <input type="number" id="sc-emin" min="1" max="10" value="${c.energy_min ?? ""}" placeholder="1" style="width:100%;" />
+        </div>
+        <div>
+          <label style="display:block;font-size:0.77rem;color:var(--text-muted);margin-bottom:4px;">Energy Max (1–10)</label>
+          <input type="number" id="sc-emax" min="1" max="10" value="${c.energy_max ?? ""}" placeholder="10" style="width:100%;" />
+        </div>
+        <div>
+          <label style="display:block;font-size:0.77rem;color:var(--text-muted);margin-bottom:4px;">Default DJ Set Arc</label>
+          <select id="sc-arc" style="width:100%;">
+            <option value="auto" ${(c.set_arc || "auto") === "auto" ? "selected" : ""}>⚖️ Natural Flow</option>
+            <option value="warmup" ${c.set_arc === "warmup" ? "selected" : ""}>🌅 Warm-Up</option>
+            <option value="peak_time" ${c.set_arc === "peak_time" ? "selected" : ""}>🔥 Peak-Time</option>
+            <option value="wave" ${c.set_arc === "wave" ? "selected" : ""}>🌊 Wave</option>
+            <option value="afterhours" ${c.set_arc === "afterhours" ? "selected" : ""}>🌙 Afterhours</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="margin-bottom:10px;">
+        <label style="display:block;font-size:0.77rem;color:var(--text-muted);margin-bottom:4px;">Search Keyword (Artist / Title / Remix)</label>
+        <input type="text" id="sc-search" value="${esc(c.search || "")}" placeholder="Optional (e.g. Extended, Remix, Anjuna...)" style="width:100%;" />
+      </div>
+
+      <div style="display:flex;gap:14px;flex-wrap:wrap;padding:6px 2px;">
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:0.82rem;">
+          <input type="checkbox" id="sc-flac" ${c.flac_only ? "checked" : ""} style="width:auto;" />
+          <span>Lossless / FLAC Only</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:0.82rem;">
+          <input type="checkbox" id="sc-ai" ${c.ai_only ? "checked" : ""} style="width:auto;" />
+          <span>AI TrackSense / DJ Cues Only</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:0.82rem;">
+          <input type="checkbox" id="sc-notrans" ${c.exclude_transcodes ? "checked" : ""} style="width:auto;" />
+          <span>Exclude Fake-FLAC Suspects</span>
+        </label>
+      </div>
+    `,
+    `
+      <button class="btn" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-primary" onclick="submitSmartCrate(${jsStr(c.id || "")})">&#128190; Save Smart Crate</button>
+    `
+  );
+}
+
+async function submitSmartCrate(editId = "") {
+  const name = (document.getElementById("sc-name")?.value || "").trim();
+  if (!name) return toast("Please enter a crate name.", "error");
+  const parseNum = (id, isInt = false) => {
+    const v = (document.getElementById(id)?.value || "").trim();
+    if (!v) return null;
+    const n = isInt ? parseInt(v, 10) : parseFloat(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  try {
+    const res = await api("/api/smart-crates", {
+      method: "POST",
+      body: JSON.stringify({
+        id: editId || null,
+        name,
+        icon: (document.getElementById("sc-icon")?.value || "📦").trim(),
+        search: (document.getElementById("sc-search")?.value || "").trim(),
+        bpm_min: parseNum("sc-bpm-min", false),
+        bpm_max: parseNum("sc-bpm-max", false),
+        camelot_key: (document.getElementById("sc-key")?.value || "").trim(),
+        energy_min: parseNum("sc-emin", true),
+        energy_max: parseNum("sc-emax", true),
+        flac_only: Boolean(document.getElementById("sc-flac")?.checked),
+        ai_only: Boolean(document.getElementById("sc-ai")?.checked),
+        exclude_transcodes: Boolean(document.getElementById("sc-notrans")?.checked),
+        set_arc: document.getElementById("sc-arc")?.value || "auto",
+      }),
+    });
+    _smartCrates = res.crates || [];
+    closeModal();
+    selectSmartCrate(res.crate?.id || null);
+    toast(`📦 Smart Crate "${name}" saved!`, "success");
+  } catch (err) {
+    toast(`Save crate failed: ${err.message}`, "error");
+  }
+}
+
+async function deleteSmartCrateUI(crateId) {
+  const c = _smartCrates.find((x) => x.id === crateId);
+  if (!c || !confirm(`Delete Smart Crate "${c.name}"? (No audio files are touched.)`)) return;
+  try {
+    const res = await api(`/api/smart-crates/${encodeURIComponent(crateId)}`, { method: "DELETE" });
+    _smartCrates = res.crates || [];
+    if (_activeSmartCrateId === crateId) selectSmartCrate(null);
+    else _renderSmartCratesBar();
+    toast(`Deleted Smart Crate "${c.name}".`, "info");
+  } catch (err) {
+    toast(`Delete failed: ${err.message}`, "error");
+  }
+}
+
+/* --- Rekordbox XML & M3U8 Export Modal --- */
+
+function openExportDjModal(defaultScope = "visible") {
+  const allTracks = (_looseReport && _looseReport.tracks) || [];
+  const visibleTracks = _getFilteredLooseTracks();
+  const selCount = _looseSelectedPaths.size;
+  const activeCrate = _smartCrates.find((c) => c.id === _activeSmartCrateId) || null;
+  const defaultName = activeCrate ? activeCrate.name : "Deckarr Collection";
+
+  let savedMap = { from: "/music", to: "" };
+  try {
+    const raw = localStorage.getItem("compilarr_export_path_map");
+    if (raw) savedMap = { ...savedMap, ...JSON.parse(raw) };
+  } catch (_) {}
+
+  openModal(
+    "📤 Export Rekordbox XML & M3U8 Playlist",
+    "Export BPM, Camelot Keys, Energy star ratings, AI Bar-1 Beatgrids, Mix-In/Mix-Out + Section Hot Cues, and Smart Crates.",
+    `
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;">
+        <div>
+          <label style="display:block;font-size:0.78rem;color:var(--text-muted);margin-bottom:4px;">Export Format</label>
+          <select id="exp-format" style="width:100%;" onchange="document.getElementById('exp-rb-opts').classList.toggle('hidden', this.value !== 'rekordbox'); document.getElementById('exp-m3u-opts').classList.toggle('hidden', this.value !== 'm3u8');">
+            <option value="rekordbox">Pioneer / AlphaTheta rekordbox.xml</option>
+            <option value="m3u8">UTF-8 .m3u8 Playlist (Plexamp / VLC / Car)</option>
+          </select>
+        </div>
+        <div>
+          <label style="display:block;font-size:0.78rem;color:var(--text-muted);margin-bottom:4px;">Tracks to Export</label>
+          <select id="exp-scope" style="width:100%;">
+            <option value="all" ${defaultScope === "all" ? "selected" : ""}>All Loose Tracks (${allTracks.length})</option>
+            <option value="visible" ${defaultScope === "visible" ? "selected" : ""}>${activeCrate ? `Active Crate: ${esc(activeCrate.name)}` : "Current Filtered View"} (${visibleTracks.length})</option>
+            ${selCount > 0 ? `<option value="selected" ${defaultScope === "selected" ? "selected" : ""}>Selected Checked Tracks (${selCount})</option>` : ""}
+          </select>
+        </div>
+      </div>
+
+      <div style="margin-bottom:12px;">
+        <label style="display:block;font-size:0.78rem;color:var(--text-muted);margin-bottom:4px;">Playlist / Collection Name</label>
+        <input type="text" id="exp-name" value="${esc(defaultName)}" style="width:100%;" />
+      </div>
+
+      <div id="exp-rb-opts" style="margin-bottom:12px;">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:0.82rem;">
+          <input type="checkbox" id="exp-include-crates" checked style="width:auto;" />
+          <span>Also include all saved <strong>Smart Crates</strong> as Rekordbox Playlists</span>
+        </label>
+      </div>
+
+      <div id="exp-m3u-opts" class="hidden" style="margin-bottom:12px;">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:0.82rem;">
+          <input type="checkbox" id="exp-harmonic" checked style="width:auto;" />
+          <span>Sort playlist harmonically by <strong>Camelot Key + BPM</strong></span>
+        </label>
+      </div>
+
+      <div class="dsp-card" style="margin-top:6px;">
+        <h4>Optional Path Remapping (Docker Linux &rarr; Windows / macOS)</h4>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div>
+            <label style="display:block;font-size:0.72rem;color:var(--text-muted);margin-bottom:3px;">Replace Server Prefix</label>
+            <input type="text" id="exp-from" value="${esc(savedMap.from || "")}" placeholder="/music" style="width:100%;" />
+          </div>
+          <div>
+            <label style="display:block;font-size:0.72rem;color:var(--text-muted);margin-bottom:3px;">With Local DJ Path (optional)</label>
+            <input type="text" id="exp-to" value="${esc(savedMap.to || "")}" placeholder="e.g. Z:\\Music or /Volumes/Music" style="width:100%;" />
+          </div>
+        </div>
+        <div class="muted" style="font-size:0.71rem;margin-top:5px;">
+          Leave "With Local DJ Path" blank to keep container paths as-is. Saved automatically for future exports.
+        </div>
+      </div>
+    `,
+    `
+      <button class="btn" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-primary" id="exp-run-btn" onclick="runExportDjDownload()">&#11015; Export &amp; Download</button>
+    `
+  );
+}
+
+async function runExportDjDownload() {
+  const fmt = document.getElementById("exp-format")?.value || "rekordbox";
+  const scope = document.getElementById("exp-scope")?.value || "visible";
+  const name = (document.getElementById("exp-name")?.value || "Deckarr Collection").trim();
+  const pathFrom = (document.getElementById("exp-from")?.value || "").trim();
+  const pathTo = (document.getElementById("exp-to")?.value || "").trim();
+  const includeCrates = Boolean(document.getElementById("exp-include-crates")?.checked);
+  const harmonicSort = Boolean(document.getElementById("exp-harmonic")?.checked);
+
+  try {
+    localStorage.setItem("compilarr_export_path_map", JSON.stringify({ from: pathFrom, to: pathTo }));
+  } catch (_) {}
+
+  let filePaths = [];
+  if (scope === "selected") {
+    filePaths = Array.from(_looseSelectedPaths);
+  } else if (scope === "visible") {
+    filePaths = _getFilteredLooseTracks().map((t) => t.file_path).filter(Boolean);
+  }
+
+  const btn = document.getElementById("exp-run-btn");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Generating export...";
+  }
+  try {
+    const endpoint = fmt === "m3u8" ? "/api/audio/export/m3u8" : "/api/audio/export/rekordbox";
+    const resp = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        file_paths: filePaths,
+        playlist_name: name,
+        path_prefix_from: pathFrom,
+        path_prefix_to: pathTo,
+        include_smart_crates: includeCrates,
+        harmonic_sort: harmonicSort,
+      }),
+    });
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => "");
+      throw new Error(txt || `Export failed (${resp.status})`);
+    }
+    const blob = await resp.blob();
+    const count = resp.headers.get("X-Deckarr-Track-Count") || "";
+    const safeFile = name.replace(/[^A-Za-z0-9._ -]+/g, "_").trim() || "deckarr_export";
+    const filename = fmt === "m3u8" ? `${safeFile}.m3u8` : `${safeFile}.xml`;
+    _triggerBlobDownload(blob, filename);
+    toast(`📤 Exported ${count ? `${count} tracks to ` : ""}${filename}!`, "success");
+    closeModal();
+  } catch (err) {
+    toast(`Export error: ${err.message}`, "error");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "⬇ Export & Download";
+    }
+  }
+}
+
 function _getFilteredLooseTracks() {
   const q = (document.getElementById("loose-search-input")?.value || "").toLowerCase();
   const bpmMinRaw = document.getElementById("loose-bpm-min")?.value;
@@ -5782,8 +6228,12 @@ function _getFilteredLooseTracks() {
   const keyFilter = (document.getElementById("loose-key-filter")?.value || "").trim().toLowerCase();
   const bpmMin = bpmMinRaw ? parseFloat(bpmMinRaw) : null;
   const bpmMax = bpmMaxRaw ? parseFloat(bpmMaxRaw) : null;
+  const activeCrate = _smartCrates.find((c) => c.id === _activeSmartCrateId) || null;
 
   let list = [...(_looseReport?.tracks || [])];
+  if (activeCrate) {
+    list = list.filter((t) => _trackMatchesSmartCrate(t, activeCrate));
+  }
   if (state.looseFilter === "flagged") {
     list = list.filter((t) => t.duplicate_status !== "unique");
   } else if (state.looseFilter === "transcode") {
@@ -5806,11 +6256,12 @@ function _getFilteredLooseTracks() {
     list = list.filter((t) => t.bpm !== null && t.bpm !== undefined && t.bpm <= bpmMax);
   }
   if (keyFilter) {
-    list = list.filter(
-      (t) =>
-        (t.camelot_key || "").toLowerCase().includes(keyFilter) ||
-        (t.musical_key || "").toLowerCase().includes(keyFilter)
-    );
+    const toks = keyFilter.split(/[,;/\s]+/).map((s) => s.trim()).filter(Boolean);
+    list = list.filter((t) => {
+      const ck = (t.camelot_key || "").toLowerCase();
+      const mk = (t.musical_key || "").toLowerCase();
+      return toks.some((tok) => ck.includes(tok) || mk.includes(tok));
+    });
   }
   const energyRange = document.getElementById("loose-energy-filter")?.value || "";
   if (energyRange && energyRange.includes("-")) {
@@ -6371,6 +6822,7 @@ function refreshLooseReportUI(preserveScroll = true) {
   }
 
   paintLooseTable(preserveScroll, savedY);
+  _renderSmartCratesBar();
   _updateLooseBulkButton();
 }
 

@@ -2,12 +2,18 @@
 
 ## Upcoming Features (To-Do)
 
-### 🎵 Library, Export & Controls
-- [ ] **Smart Crates:** Saved smart filter crates (BPM/Key/Year/FLAC/AI) for quick harmonic sets and library curation.
-- [ ] **Rekordbox XML & M3U8 Export:** Export all analyzed BPMs, Camelot Keys, AI downbeats, and IN/OUT cuepoints to `rekordbox.xml` / `.m3u8`.
-
 ### 💻 Windows Desktop Player (Hybrid "Plex + Plexamp" Model)
 - [ ] **Phase 3 — Expandable Dual-Deck DJ Mode & Hardware:** Switch with 1 click from listening player to full Dual-Deck DJ view (stacked waveforms, EQ/faders), 4-channel **Master + Headphone Cue** routing, and **USB-MIDI** controller support (including a ready-to-use mapping for Pioneer/AlphaTheta **DDJ-FLX4**).
+
+## Completed in v2.16.0
+- [x] **Smart Crates (`loose_tracks.py`, `dj_cues.py`, `app.js`, `styles.css`, `desktop/ui/`):**
+  - Added server-persisted Smart Crates (`GET/POST/DELETE /api/smart-crates`, pre-seeded with *Peak-Time Trance*, *Warm-Up & Deep*, *AI TrackSense FLAC*, and *Afterhours Chill*) filtering on BPM range, single or comma-separated Camelot Keys (`8A, 9A, 7A`), Energy Score (`1–10`), Lossless/FLAC only, AI TrackSense/DJ Cues only, Fake-FLAC exclusion, keywords, and an optional default **DJ Set Arc**.
+  - Added a live **Smart Crates bar** in Loose Tracks (synced to both **Web UI** and **Desktop Player**) with live matching track counts, **`+ Save Crate`** (pre-filled from active filters), **`🎧 Mix Crate`** (harmonically sorted + applies the crate's DJ Set Arc), edit, and delete.
+- [x] **Rekordbox XML & M3U8 Export (`dj_cues.py`, `loose_tracks.py`, `app.js`):**
+  - Added `POST /api/audio/export/rekordbox` generating Pioneer/AlphaTheta Rekordbox 6/7-compliant `DJ_PLAYLISTS` XML with BPM, Camelot Tonality, Energy star ratings (`51–255`), AI Bar-1 `<TEMPO>` beatgrid anchors, Mix-In/Mix-Out Hot & Memory cues, AI Drop/Break/Buildup Hot cues, and all saved **Smart Crates** exported as Rekordbox playlists.
+  - Added `POST /api/audio/export/m3u8` generating UTF-8 `#EXTM3U` playlists with optional **Camelot + BPM Harmonic Sort**.
+  - Added an **Export Rekordbox XML / M3U8** modal (accessible from Loose Tracks `🛠️ Scan & Tools ▾` and the Smart Crates bar) with scope selection (*All / Active Crate / Selected*) and remembered Docker→Windows/macOS **Path Prefix Remapping** (e.g. `/music` → `Z:\Music`).
+- [x] **Live Mix Recording Fix (`loose_tracks.py`):** Fixed `get_setting` import inside `_get_recorded_mixes_dir()` to use `app.utils`.
 
 ## Completed in v2.15.0
 - [x] **Live Mix Recording (`🔴 Rec Mix` + Automatic `.cue` Tracklist) (`loose_tracks.py`, `audio_engine.js`, `app.js`, `index.html`, `styles.css`, `desktop/src-tauri/`, `desktop/ui/`):**
