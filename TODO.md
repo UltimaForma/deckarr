@@ -2,10 +2,18 @@
 
 ## Upcoming Features (To-Do)
 
-### 🌐 DJ Sets, Radio Shows & Discovery
-- [ ] **SoundCloud / Mixcloud / YouTube DJ Sets & Radio Shows Downloader (`yt-dlp` + Auto `.cue`):** Download individual DJ sets by URL or follow favorite artists & weekly radio shows (e.g. *ASOT*, *ABGT*, *Anjunadeep Edition*, *Pure Trance Radio*) with cover art and metadata into a dedicated library folder; automatically generate a `.cue` sheet from description timestamps or pasted tracklists (clickable chapters on the waveform) and train the DJ Transition Brain.
-- [ ] **Set Tracklist → "Grab Missing Tracks" & Local FLAC Remake:** Inspect any downloaded or pasted DJ set tracklist (1001Tracklists / SoundCloud / YouTube), show live `✓ In Loose` / `✓ Owned` badges per track, 1-click search & download missing tracks straight into **Loose Tracks** (Soulseek/Prowlarr), or launch a local Auto-DJ remake using your own lossless files.
-- [ ] **Electronic Charts & Discover:** Genre-focused discovery & charts (*Trance*, *Progressive House*, *Melodic Techno*, *Deep House*) with live local ownership checks and 1-click Loose Tracks search/download for missing tracks.
+*All planned roadmap items through v2.18.0 are complete! New ideas can be added here.*
+
+## Completed in v2.18.0
+- [x] **SoundCloud / Mixcloud / YouTube DJ Sets & Radio Shows Downloader (`yt-dlp` + Auto `.cue`) (`requirements.txt`, `models.py`, `database.py`, `dj_sets.py`, `routers/dj_sets.py`, `scheduler.py`, `app.js`, `index.html`, `styles.css`, `desktop/ui/`):**
+  - Added `DjSetSubscription` & `DjSetItem` tables and a background `yt-dlp` + FFmpeg downloader storing audio, embedded cover art, and auto-generated `.cue` chapter sheets inside `<Music Dir>/DJ Sets/`.
+  - Added 1-click **Followed Radio Shows & Artists** subscriptions (auto-checked every 6 hours by APScheduler + manual `Check Now`) with curated presets (*ASOT*, *ABGT*, *Anjunadeep Edition*, *Pure Trance Radio*, *FSOE*, *Global DJ Broadcast*).
+  - Automatically parses description timestamps, YouTube/SoundCloud chapters, or pasted tracklists into clickable waveform `.cue` chapters and feeds every tracklist into the **DJ Transition Brain**. Also exposed downloaded DJ Sets directly inside the **Desktop Player** sidebar.
+- [x] **Set Tracklist → "Grab Missing Tracks" & Local FLAC Remake (`dj_sets.py`, `routers/dj_sets.py`, `app.js`):**
+  - Inspect any downloaded DJ set or pasted 1001Tracklists / SoundCloud / YouTube tracklist (`POST /api/dj-sets/inspect-tracklist` & `GET /api/dj-sets/{id}/inspect`) with live `✓ In Loose` (with format/BPM/Camelot + instant `▶ Play`), `✓ Owned Album`, `Missing`, and `ID` badges.
+  - Added 1-click **`🔍 Grab → Loose`** per missing track, **`⚡ Auto-Grab Missing (Top 10)`** batch Soulseek/Prowlarr grabbing (`POST /api/dj-sets/grab-missing`), and 1-click **`🎧 Play Local FLAC Remake`** launching all matched local lossless tracks in exact set order in DJ Automix mode.
+- [x] **Electronic Charts & Discover (`charts.py`, `routers/dj_sets.py`, `app.js`, `index.html`, `styles.css`):**
+  - Added `GET /api/charts` covering 6 electronic genres (*Trance*, *Progressive House*, *Melodic Techno*, *Deep House*, *Techno*, *Psytrance*) blending Deezer, Apple Music, optional Last.fm tag charts, and optional Discogs Wanted releases with 1-hour caching and live local ownership matching, ownership filters (*All / Missing / Owned*), **`🔍 Grab → Loose`**, **`⚡ Auto-Grab Top 5 Missing`**, and **`🎤 Artist Discography`** links.
 
 ## Completed in v2.17.0
 - [x] **Phase 3 — Expandable Dual-Deck DJ Mode, 4-Channel Headphone Cue (PFL) & USB-MIDI Controller Support (`desktop/src-tauri/src/audio/`, `desktop/src-tauri/src/midi.rs`, `desktop/src-tauri/src/lib.rs`, `desktop/ui/dj_console.js`, `desktop/ui/dj_console.css`, `desktop/ui/app.js`, `desktop/ui/index.html`):**

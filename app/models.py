@@ -304,3 +304,53 @@ class DjTransitionEdge(Base):
     cooccur_count: Mapped[int] = mapped_column(Integer, default=0)  # same mix-CD / nearby set affinity
     sources_json: Mapped[str] = mapped_column(Text, default="[]")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class DjSetSubscription(Base):
+    """Followed SoundCloud / Mixcloud / YouTube DJ or weekly radio show feed."""
+
+    __tablename__ = "dj_set_subscriptions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    source_url: Mapped[str] = mapped_column(String(1024), unique=True, nullable=False)
+    platform: Mapped[str] = mapped_column(String(32), default="other")  # soundcloud | mixcloud | youtube | other
+    auto_download: Mapped[bool] = mapped_column(Boolean, default=True)
+    audio_format: Mapped[str] = mapped_column(String(16), default="mp3")  # mp3 | m4a | flac | opus
+    max_episodes: Mapped[int] = mapped_column(Integer, default=3)
+    last_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class DjSetItem(Base):
+    """Individual downloaded or queued DJ set / radio show episode with optional auto-generated .cue chapters."""
+
+    __tablename__ = "dj_set_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    subscription_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("dj_set_subscriptions.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    source_url: Mapped[str] = mapped_column(String(1024), unique=True, nullable=False)
+    platform: Mapped[str] = mapped_column(String(32), default="other")
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    uploader: Mapped[str] = mapped_column(String(255), default="")
+    duration_sec: Mapped[float] = mapped_column(Float, default=0.0)
+    upload_date: Mapped[str] = mapped_column(String(32), default="")
+    cover_url: Mapped[str] = mapped_column(String(1024), default="")
+    local_audio_path: Mapped[str] = mapped_column(String(1024), default="")
+    local_cue_path: Mapped[str] = mapped_column(String(1024), default="")
+    local_cover_path: Mapped[str] = mapped_column(String(1024), default="")
+    audio_format: Mapped[str] = mapped_column(String(16), default="mp3")
+    description_text: Mapped[str] = mapped_column(Text, default="")
+    tracklist_json: Mapped[str] = mapped_column(Text, default="[]")
+    track_count: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(
+        String(32), default="queued", index=True
+    )  # queued | downloading | downloaded | failed
+    progress: Mapped[float] = mapped_column(Float, default=0.0)
+    error_message: Mapped[str] = mapped_column(Text, default="")
+    trained_brain: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)

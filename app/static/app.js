@@ -3248,6 +3248,8 @@ async function renderView() {
   if (state.view === "wanted") return renderWanted();
   if (state.view === "calendar") return renderCalendar();
   if (state.view === "loose") return renderLooseTracks();
+  if (state.view === "dj-sets") return renderDjSetsView();
+  if (state.view === "charts") return renderElectronicChartsView();
   if (state.view === "activity") return renderActivity();
   if (state.view === "import") return renderManualImport();
   if (state.view === "settings") return renderSettings();
@@ -9613,6 +9615,904 @@ document.addEventListener("keydown", (e) => {
     toggleSidebar();
   }
 });
+
+/* ============================================================================
+   DJ Sets & Radio Shows Downloader (yt-dlp + Auto .cue), Set Tracklist Remake
+   & Electronic Charts / Discover
+   ============================================================================ */
+
+const _djSetsState = {
+  tab: "sets", // sets | subs | inspect
+  data: null,
+  pollTimer: null,
+  inspectResult: null,
+  inspectRawText: "",
+  inspectTitle: "",
+  inspectSetId: null,
+};
+
+const _chartsState = {
+  genre: "trance",
+  filter: "all", // all | missing | owned
+  data: null,
+  loading: false,
+};
+
+function _clearDjSetsPoll() {
+  if (_djSetsState.pollTimer) {
+    clearTimeout(_djSetsState.pollTimer);
+    _djSetsState.pollTimer = null;
+  }
+}
+
+function _fmtDurationHms(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}:${m < 10 ? "0" : ""}${m}:${r < 10 ? "0" : ""}${r}`;
+  return `${m}:${r < 10 ? "0" : ""}${r}`;
+}
+
+function _platformLabel(plat) {
+  const p = String(plat || "").toLowerCase();
+  if (p === "soundcloud") return "☁️ SoundCloud";
+  if (p === "mixcloud") return "🎧 Mixcloud";
+  if (p === "youtube") return "▶ YouTube";
+  return "🌐 Web Audio";
+}
+
+async function openQuickLooseSearchModal(artist, title, customQuery = "") {
+  const cleanArtist = (artist || "").trim();
+  const cleanTitle = (title || "").trim();
+  const effectiveQuery = (customQuery || `${cleanArtist} ${cleanTitle}`).trim();
+
+  _discogState.searchCtx = {
+    mode: "loose",
+    artist: cleanArtist,
+    title: cleanTitle,
+    query: effectiveQuery,
+    releaseId: null,
+  };
+  _discogState.searchCandidates = [];
+
+  openModal(
+    `🔍 Grab to Loose Tracks — ${cleanArtist ? `${cleanArtist} — ` : ""}${cleanTitle}`,
+    "Searching Soulseek (slskd), Prowlarr, Torznab & Newznab — grabs auto-import into Loose Tracks...",
+    `
+      <div class="discog-search-bar">
+        <input type="text" id="quick-loose-q" value="${esc(effectiveQuery)}" placeholder="Refine search query..." onkeydown="if(event.key==='Enter'){openQuickLooseSearchModal(${jsStr(cleanArtist)}, ${jsStr(cleanTitle)}, this.value);}" />
+        <button class="btn btn-sm btn-primary" onclick="openQuickLooseSearchModal(${jsStr(cleanArtist)}, ${jsStr(cleanTitle)}, document.getElementById('quick-loose-q').value)">&#128269; Re-Search</button>
+      </div>
+      <div class="loading-state">Querying enabled indexers for <strong>${esc(effectiveQuery)}</strong>...</div>
+    `,
+    `<button class="btn" onclick="closeModal()">Close</button>`
+  );
+
+  try {
+    const qs = new URLSearchParams({ artist: cleanArtist, title: cleanTitle, q: effectiveQuery });
+    const candidates = await api(`/api/loose-tracks/search?${qs.toString()}`);
+    _discogState.searchCandidates = candidates;
+    document.getElementById("modal-subtitle").textContent = `Found ${candidates.length} candidate(s) — downloads will auto-import into Loose Tracks`;
+
+    const resultsHtml = candidates.length
+      ? `<div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Score</th>
+                <th>Track / Release Name</th>
+                <th>Indexer</th>
+                <th>Quality</th>
+                <th>Size</th>
+                <th>Peers</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${candidates
+                .map(
+                  (c, i) => `
+                  <tr>
+                    <td>
+                      <span class="badge ${c.rejected ? "badge-rejected" : "badge-imported"}" title="${esc([...(c.score_breakdown || []), ...(c.rejection_reasons || [])].join("\n"))}">
+                        ${c.score}${c.rejected ? " ✕" : ""}
+                      </span>
+                    </td>
+                    <td>
+                      <div style="font-weight:600;word-break:break-word;">${esc(c.title)}</div>
+                      ${
+                        c.rejection_reasons && c.rejection_reasons.length
+                          ? `<div style="color:var(--danger);font-size:0.75rem;">${esc(c.rejection_reasons.join(" • "))}</div>`
+                          : `<div class="muted" style="font-size:0.74rem;">${esc((c.score_breakdown || []).slice(0, 3).join(" • "))}</div>`
+                      }
+                    </td>
+                    <td>
+                      <div>${esc(c.indexer_name)}</div>
+                      <div class="muted">${esc(c.protocol)}</div>
+                    </td>
+                    <td><span class="chip">${esc(c.quality)}</span></td>
+                    <td>${formatBytes(c.size_bytes)}</td>
+                    <td>${c.seeders !== null && c.seeders !== undefined ? c.seeders : "—"}</td>
+                    <td>
+                      <button class="btn btn-sm ${c.rejected ? "" : "btn-primary"}" id="discog-grab-btn-${i}" onclick="grabDiscogLooseCandidate(${i})">Grab &#8594; Loose</button>
+                    </td>
+                  </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>`
+      : `<div class="empty-state">No results found for <strong>${esc(effectiveQuery)}</strong>. Try simplifying the query above or check <strong>Settings → Indexers</strong>.</div>`;
+
+    document.getElementById("modal-body").innerHTML = `
+      <div class="discog-search-bar">
+        <input type="text" id="quick-loose-q" value="${esc(effectiveQuery)}" placeholder="Refine search query..." onkeydown="if(event.key==='Enter'){openQuickLooseSearchModal(${jsStr(cleanArtist)}, ${jsStr(cleanTitle)}, this.value);}" />
+        <button class="btn btn-sm btn-primary" onclick="openQuickLooseSearchModal(${jsStr(cleanArtist)}, ${jsStr(cleanTitle)}, document.getElementById('quick-loose-q').value)">&#128269; Re-Search</button>
+      </div>
+      ${resultsHtml}
+    `;
+  } catch (err) {
+    document.getElementById("modal-body").innerHTML = `<div class="empty-state">Search error: ${esc(err.message)}</div>`;
+  }
+}
+
+function playSingleLocalTrack(localTrack) {
+  if (!localTrack || !localTrack.file_path) return;
+  playerState.queue = [{ ...localTrack, is_mixed_album: false }];
+  playerState.index = 0;
+  _loadCurrentQueueTrack();
+}
+
+function playDjSetLocal(setId) {
+  const sets = _djSetsState.data?.sets || [];
+  const item = sets.find((s) => s.id === setId);
+  if (!item || !item.local_audio_path) {
+    return toast("Audio file not available on disk yet.", "error");
+  }
+  const cueChapters = (item.tracks || [])
+    .filter((t) => typeof t.start_sec === "number")
+    .map((t, i) => ({
+      number: String(t.number || i + 1),
+      artist: t.artist || item.uploader || "Various Artists",
+      title: t.title || `Track ${i + 1}`,
+      start_sec: Number(t.start_sec) || 0,
+      audio_file_path: item.local_audio_path,
+    }));
+
+  playerState.queue = [
+    {
+      file_path: item.local_audio_path,
+      artist: item.uploader || "DJ Set",
+      title: item.title,
+      album: `${item.uploader || "DJ Sets"} (${_platformLabel(item.platform)})`,
+      label: `${item.uploader ? `${item.uploader} — ` : ""}${item.title}`,
+      format: (item.audio_format || "MP3").toUpperCase(),
+      cover_url: item.cover_url || "",
+      is_mixed_album: true,
+      cueChapters,
+    },
+  ];
+  playerState.index = 0;
+  _loadCurrentQueueTrack();
+  toast(`▶ Playing DJ Set: ${item.title}${cueChapters.length ? ` (${cueChapters.length} chapters)` : ""}`, "success");
+}
+
+async function playLocalFlacRemake() {
+  const res = _djSetsState.inspectResult;
+  const q = (res && Array.isArray(res.remake_queue)) ? res.remake_queue : [];
+  if (!q.length) {
+    return toast("No matched local tracks in Loose Tracks to build a remake yet.", "info");
+  }
+  if (window.CompilarrEngine && typeof window.CompilarrEngine.setConfig === "function") {
+    window.CompilarrEngine.setConfig({ mode: "automix" });
+    updatePlayerModePill();
+  }
+  playerState.queue = q.map((t) => ({ ...t, is_mixed_album: false }));
+  playerState.index = 0;
+  await _loadCurrentQueueTrack();
+  toast(`🎧 Local FLAC Remake started (${q.length} tracks in set order with DJ Automix)!`, "success");
+}
+
+async function autoGrabMissingFromInspect() {
+  const res = _djSetsState.inspectResult;
+  const missing = (res?.tracks || []).filter((t) => t.ownership === "missing" && !t.is_id).slice(0, 10);
+  if (!missing.length) return toast("No missing tracks to grab!", "info");
+  toast(`⚡ Auto-searching Soulseek/Prowlarr for ${missing.length} missing track(s)...`, "info");
+  try {
+    const out = await api("/api/dj-sets/grab-missing", {
+      method: "POST",
+      body: JSON.stringify({
+        tracks: missing.map((t) => ({ artist: t.artist, title: t.title })),
+      }),
+    });
+    toast(
+      `⚡ Queued ${out.grabbed_count}/${out.requested} missing track(s) → auto-importing into Loose Tracks!`,
+      out.grabbed_count > 0 ? "success" : "info"
+    );
+    refreshSystemStatus();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function renderDjSetsView(keepTab = true) {
+  _clearDjSetsPoll();
+  if (!keepTab) _djSetsState.tab = "sets";
+
+  setHeader(
+    "DJ Sets & Radio Shows",
+    "Download SoundCloud, Mixcloud & YouTube DJ sets with Auto-.cue chapters, follow weekly radio shows, inspect set tracklists & play Local FLAC Remakes.",
+    `<button class="btn btn-sm" onclick="renderDjSetsView(true)">&#8635; Refresh</button>`
+  );
+
+  const container = document.getElementById("view-container");
+  if (!_djSetsState.data) {
+    container.innerHTML = `<div class="loading-state">Loading DJ Sets &amp; Radio subscriptions...</div>`;
+  }
+
+  try {
+    _djSetsState.data = await api("/api/dj-sets");
+    const badge = document.getElementById("badge-djsets");
+    if (badge) {
+      const cnt = (_djSetsState.data.sets || []).length;
+      badge.textContent = String(cnt);
+      badge.classList.toggle("hidden", cnt === 0);
+    }
+  } catch (err) {
+    container.innerHTML = `<div class="empty-state">Failed loading DJ Sets: ${esc(err.message)}</div>`;
+    return;
+  }
+
+  _paintDjSetsView();
+
+  // Auto-poll while any download is active
+  const hasActive = (_djSetsState.data.sets || []).some((s) => s.status === "queued" || s.status === "downloading");
+  if (hasActive && state.view === "dj-sets") {
+    _djSetsState.pollTimer = setTimeout(() => {
+      if (state.view === "dj-sets") renderDjSetsView(true);
+    }, 2500);
+  }
+}
+
+function setDjSetsTab(tab) {
+  _djSetsState.tab = tab;
+  _paintDjSetsView();
+}
+
+function _paintDjSetsView() {
+  const container = document.getElementById("view-container");
+  const d = _djSetsState.data || { sets: [], subscriptions: [], presets: [], dj_sets_folder: "" };
+  const tab = _djSetsState.tab;
+
+  const tabsHtml = `
+    <div class="djset-tabs">
+      <button class="djset-tab ${tab === "sets" ? "active" : ""}" onclick="setDjSetsTab('sets')">&#128225; Sets &amp; Downloader (${d.sets.length})</button>
+      <button class="djset-tab ${tab === "subs" ? "active" : ""}" onclick="setDjSetsTab('subs')">&#128251; Followed Radio Shows (${d.subscriptions.length})</button>
+      <button class="djset-tab ${tab === "inspect" ? "active" : ""}" onclick="setDjSetsTab('inspect')">&#128203; Set Tracklist Inspector &amp; FLAC Remake</button>
+    </div>
+  `;
+
+  if (tab === "sets") {
+    const setsHtml = d.sets.length
+      ? `<div class="djset-grid">
+          ${d.sets
+            .map((s) => {
+              const statusBadge =
+                s.status === "downloaded"
+                  ? `<span class="badge badge-imported">&#10003; Ready</span>`
+                  : s.status === "downloading"
+                    ? `<span class="badge badge-downloading">&#8595; ${Math.round(s.progress || 0)}%</span>`
+                    : s.status === "queued"
+                      ? `<span class="badge badge-wanted">Queued</span>`
+                      : `<span class="badge badge-rejected">Failed</span>`;
+              const cover = s.cover_url
+                ? `<img src="${esc(s.cover_url)}" alt="" loading="lazy" onerror="this.style.display='none'" />`
+                : `&#127911;`;
+              return `
+                <div class="djset-card">
+                  <div class="djset-card-top">
+                    <div class="djset-cover">${cover}</div>
+                    <div class="djset-meta">
+                      <div class="djset-title" title="${esc(s.title)}">${esc(s.title)}</div>
+                      <div class="djset-sub">${esc(s.uploader || "Unknown DJ")}${s.upload_date ? ` • ${esc(s.upload_date)}` : ""}${s.duration_sec ? ` • ${_fmtDurationHms(s.duration_sec)}` : ""}</div>
+                      <div class="djset-badges">
+                        ${statusBadge}
+                        <span class="chip">${_platformLabel(s.platform)}</span>
+                        <span class="chip">${esc((s.audio_format || "mp3").toUpperCase())}</span>
+                        ${s.track_count > 0 ? `<span class="chip">${s.track_count} tracks${s.cue_exists ? " • .cue ✓" : ""}</span>` : ""}
+                        ${s.trained_brain ? `<span class="chip" title="Added to DJ Transition Brain">&#129504; Brain</span>` : ""}
+                      </div>
+                    </div>
+                  </div>
+                  ${
+                    s.status === "downloading" || s.status === "queued"
+                      ? `<div class="djset-progress-wrap"><div class="djset-progress-fill" style="width:${Math.max(4, Math.min(100, s.progress || 4))}%"></div></div>`
+                      : ""
+                  }
+                  ${s.error_message ? `<div style="color:var(--danger);font-size:0.76rem;word-break:break-word;">${esc(s.error_message)}</div>` : ""}
+                  <div class="djset-actions">
+                    ${s.audio_exists ? `<button class="btn btn-sm btn-primary" onclick="playDjSetLocal(${s.id})">&#9654; Play Set</button>` : ""}
+                    ${s.status === "failed" ? `<button class="btn btn-sm btn-primary" onclick="retryDjSet(${s.id})">&#8635; Retry</button>` : ""}
+                    <button class="btn btn-sm" onclick="inspectDownloadedSet(${s.id})" title="Check which tracks you own &amp; build Local FLAC Remake">&#128203; Inspect &amp; Remake</button>
+                    <button class="btn btn-sm" onclick="openEditDjSetTracklistModal(${s.id})" title="Paste tracklist to generate .cue chapters &amp; train DJ Brain">&#9998; Tracklist</button>
+                    <button class="btn btn-sm" onclick="confirmDeleteDjSet(${s.id})" title="Delete DJ Set">&#128465;</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>`
+      : `<div class="empty-state">No DJ Sets downloaded yet. Paste any SoundCloud, Mixcloud, or YouTube DJ set URL above to download it with cover art and automatic .cue chapters!</div>`;
+
+    container.innerHTML = `
+      ${tabsHtml}
+      <div class="card">
+        <h3 style="margin-top:0;">&#11015; Download DJ Set / Radio Episode (yt-dlp + Auto .cue)</h3>
+        <div class="muted" style="font-size:0.82rem;margin-bottom:10px;">
+          Paste a SoundCloud, Mixcloud, or YouTube URL. Deckarr extracts cover art, embeds metadata, parses description timestamps/chapters into a clickable <code>.cue</code> sheet, and trains your DJ Transition Brain. Folder: <code>${esc(d.dj_sets_folder)}</code>
+        </div>
+        <div class="djset-dl-form">
+          <input type="url" id="djset-url-input" placeholder="https://soundcloud.com/... or https://www.mixcloud.com/... or https://youtube.com/watch?v=..." />
+          <select id="djset-fmt-select">
+            <option value="mp3">MP3 320 kbps</option>
+            <option value="m4a">M4A (AAC)</option>
+            <option value="flac">FLAC Lossless</option>
+            <option value="opus">Opus</option>
+          </select>
+          <button class="btn btn-primary" onclick="submitDjSetDownload()">&#11015; Download Set</button>
+        </div>
+        <details style="margin-top:10px;">
+          <summary style="cursor:pointer;font-size:0.8rem;color:var(--text-muted);">Optional: paste tracklist / timestamps now (1001Tracklists, YouTube, SoundCloud)</summary>
+          <textarea id="djset-manual-tl" rows="4" style="width:100%;margin-top:8px;" placeholder="00:00 Armin van Buuren - Shivers&#10;05:40 Above & Beyond - Sun & Moon&#10;11:15 Gareth Emery - Concrete Angel"></textarea>
+        </details>
+      </div>
+      ${setsHtml}
+    `;
+    return;
+  }
+
+  if (tab === "subs") {
+    const subsHtml = d.subscriptions.length
+      ? `<div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Show / Artist</th><th>Platform</th><th>Format</th><th>Max Ep.</th><th>Episodes</th><th>Last Checked</th><th>Actions</th></tr>
+            </thead>
+            <tbody>
+              ${d.subscriptions
+                .map(
+                  (sub) => `
+                <tr>
+                  <td>
+                    <div style="font-weight:700;">${esc(sub.name)}</div>
+                    <div class="muted" style="font-size:0.75rem;word-break:break-all;">${esc(sub.source_url)}</div>
+                    ${sub.last_error ? `<div style="color:var(--danger);font-size:0.74rem;">${esc(sub.last_error)}</div>` : ""}
+                  </td>
+                  <td><span class="chip">${_platformLabel(sub.platform)}</span></td>
+                  <td><span class="chip">${esc((sub.audio_format || "mp3").toUpperCase())}</span></td>
+                  <td>${sub.max_episodes}</td>
+                  <td>${sub.item_count}</td>
+                  <td class="muted">${sub.last_checked_at ? new Date(sub.last_checked_at).toLocaleString() : "Never"}</td>
+                  <td style="white-space:nowrap;">
+                    <button class="btn btn-sm btn-primary" onclick="checkDjSubNow(${sub.id})">&#8635; Check Now</button>
+                    <button class="btn btn-sm" onclick="removeDjSub(${sub.id})">Unfollow</button>
+                  </td>
+                </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>`
+      : `<div class="empty-state">Not following any DJ feeds or radio shows yet. Follow a popular show below or add any SoundCloud / Mixcloud / YouTube channel URL.</div>`;
+
+    container.innerHTML = `
+      ${tabsHtml}
+      <div class="card">
+        <h3 style="margin-top:0;">&#10133; Follow Artist or Weekly Radio Show</h3>
+        <div style="display:grid;grid-template-columns:1fr 1.6fr 120px 90px auto;gap:8px;align-items:center;">
+          <input type="text" id="djsub-name" placeholder="Show / Artist name (e.g. ASOT)" />
+          <input type="url" id="djsub-url" placeholder="https://soundcloud.com/artist/tracks or YouTube channel" />
+          <select id="djsub-fmt">
+            <option value="mp3">MP3 320</option>
+            <option value="m4a">M4A</option>
+            <option value="flac">FLAC</option>
+            <option value="opus">Opus</option>
+          </select>
+          <input type="number" id="djsub-max" min="1" max="15" value="3" title="Max latest episodes per check" />
+          <button class="btn btn-primary" onclick="submitDjSubscription()">+ Follow</button>
+        </div>
+
+        <div style="margin-top:14px;">
+          <div class="muted" style="font-size:0.78rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;">Popular Radio Show Presets (1-Click Follow)</div>
+          <div class="preset-grid">
+            ${(d.presets || [])
+              .map(
+                (p, i) => `
+              <div class="preset-card">
+                <div style="min-width:0;">
+                  <div style="font-weight:700;font-size:0.83rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(p.name)}">${esc(p.name)}</div>
+                  <div class="muted" style="font-size:0.72rem;">${esc(p.genre)} • ${_platformLabel(p.platform)}</div>
+                </div>
+                <button class="btn btn-sm btn-primary" onclick="followRadioPreset(${i})">+ Follow</button>
+              </div>`
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0;">Active Subscriptions (auto-checked every 6 hours)</h3>
+        ${subsHtml}
+      </div>
+    `;
+    return;
+  }
+
+  // Tab 3: Set Tracklist Inspector & Local FLAC Remake
+  const res = _djSetsState.inspectResult;
+  const resultHtml = res
+    ? `
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+          <div>
+            <h3 style="margin:0;">${esc(res.set_title)}</h3>
+            <div class="muted" style="font-size:0.82rem;margin-top:3px;">
+              <strong>${res.owned_pct}%</strong> owned —
+              <span style="color:#34d399;">${res.in_loose_count} in Loose Tracks</span> •
+              <span style="color:#38bdf8;">${res.in_album_count} in Albums</span> •
+              <span style="color:#fbbf24;">${res.missing_count} missing</span>
+              ${res.id_count ? ` • ${res.id_count} IDs` : ""}
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${
+              res.remake_queue && res.remake_queue.length
+                ? `<button class="btn btn-primary" onclick="playLocalFlacRemake()">&#127911; Play Local FLAC Remake (${res.remake_queue.length} tracks)</button>`
+                : ""
+            }
+            ${
+              res.missing_count > 0
+                ? `<button class="btn" onclick="autoGrabMissingFromInspect()">&#9889; Auto-Grab Missing (Top 10)</button>`
+                : ""
+            }
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:42px;">#</th>
+                <th style="width:64px;">Time</th>
+                <th>Track</th>
+                <th>Local Status</th>
+                <th>Audio / BPM / Key</th>
+                <th style="width:170px;">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(res.tracks || [])
+                .map((tr, i) => {
+                  const lt = tr.local_track;
+                  const alb = tr.album_match;
+                  let badge = `<span class="own-badge missing">Missing</span>`;
+                  let info = `<span class="muted">—</span>`;
+                  let acts = `<button class="btn btn-sm btn-primary" onclick="openQuickLooseSearchModal(${jsStr(tr.artist)}, ${jsStr(tr.title)})">&#128269; Grab &#8594; Loose</button>`;
+                  if (tr.ownership === "loose" && lt) {
+                    badge = `<span class="own-badge loose">&#10003; In Loose</span>`;
+                    info = `${lt.format ? `<span class="chip">${esc(lt.format)}</span> ` : ""}${lt.bpm ? `<span class="chip">${Math.round(lt.bpm)} BPM</span> ` : ""}${lt.camelot_key ? `<span class="chip">${esc(lt.camelot_key)}</span>` : ""}`;
+                    acts = `<button class="btn btn-sm btn-primary" onclick="playInspectLocalTrack(${i})">&#9654; Play</button> <button class="btn btn-sm" onclick="openArtistDiscographyModal(${jsStr(tr.artist)})" title="Artist Discography">&#127908;</button>`;
+                  } else if (tr.ownership === "album" && alb) {
+                    badge = `<span class="own-badge album">&#10003; Owned Album</span>`;
+                    info = `<span class="muted" style="font-size:0.78rem;">${esc(alb.album_title)}</span>`;
+                    acts = `<button class="btn btn-sm" onclick="openQuickLooseSearchModal(${jsStr(tr.artist)}, ${jsStr(tr.title)})">&#128269; Grab Loose</button>`;
+                  } else if (tr.ownership === "id") {
+                    badge = `<span class="own-badge id">ID</span>`;
+                    acts = `<span class="muted">—</span>`;
+                  }
+                  return `
+                    <tr>
+                      <td class="muted">${tr.number}</td>
+                      <td class="muted" style="font-family:monospace;">${typeof tr.start_sec === "number" ? _fmtDurationHms(tr.start_sec) : "—"}</td>
+                      <td><strong>${esc(tr.artist)}</strong> — ${esc(tr.title)}</td>
+                      <td>${badge}</td>
+                      <td>${info}</td>
+                      <td style="white-space:nowrap;">${acts}</td>
+                    </tr>`;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `
+    : "";
+
+  container.innerHTML = `
+    ${tabsHtml}
+    <div class="card">
+      <h3 style="margin-top:0;">&#128203; Inspect Any DJ Set Tracklist &amp; Grab Missing Tracks</h3>
+      <div class="muted" style="font-size:0.82rem;margin-bottom:10px;">
+        Paste a tracklist from 1001Tracklists, SoundCloud, or YouTube (with or without timestamps) to instantly see which tracks you own locally, grab missing tracks straight into <strong>Loose Tracks</strong>, or launch a <strong>Local FLAC Remake</strong> in Auto-DJ mode!
+      </div>
+      <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap;align-items:center;">
+        <input type="text" id="inspect-set-title" style="flex:1;min-width:220px;" value="${esc(_djSetsState.inspectTitle || "")}" placeholder="Set title (e.g. A State of Trance 1200)" />
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.8rem;cursor:pointer;">
+          <input type="checkbox" id="inspect-train-brain" checked /> Train DJ Transition Brain
+        </label>
+        <button class="btn btn-primary" onclick="submitTracklistInspect()">&#128269; Inspect Tracklist</button>
+      </div>
+      <textarea id="inspect-raw-tl" rows="6" style="width:100%;" placeholder="00:00 Armin van Buuren - Shivers&#10;05:10 Ferry Corsten - Punk&#10;10:45 Tiesto - Adagio for Strings">${esc(_djSetsState.inspectRawText || "")}</textarea>
+    </div>
+    ${resultHtml}
+  `;
+}
+
+function playInspectLocalTrack(idx) {
+  const tr = _djSetsState.inspectResult?.tracks?.[idx];
+  if (tr && tr.local_track) playSingleLocalTrack(tr.local_track);
+}
+
+async function submitDjSetDownload() {
+  const url = (document.getElementById("djset-url-input")?.value || "").trim();
+  const audio_format = document.getElementById("djset-fmt-select")?.value || "mp3";
+  const manual_tracklist = document.getElementById("djset-manual-tl")?.value || "";
+  if (!url) return toast("Paste a SoundCloud, Mixcloud, or YouTube URL first.", "error");
+  try {
+    await api("/api/dj-sets/download", {
+      method: "POST",
+      body: JSON.stringify({ url, audio_format, manual_tracklist }),
+    });
+    toast("⬇ DJ Set queued for download via yt-dlp!", "success");
+    renderDjSetsView(true);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function retryDjSet(setId) {
+  try {
+    await api(`/api/dj-sets/${setId}/retry`, { method: "POST" });
+    toast("Retrying DJ Set download...", "info");
+    renderDjSetsView(true);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function inspectDownloadedSet(setId) {
+  try {
+    const res = await api(`/api/dj-sets/${setId}/inspect`);
+    _djSetsState.inspectResult = res;
+    _djSetsState.inspectTitle = res.set_title || "";
+    _djSetsState.inspectSetId = setId;
+    _djSetsState.inspectRawText = (res.tracks || [])
+      .map((t) => `${typeof t.start_sec === "number" ? `[${_fmtDurationHms(t.start_sec)}] ` : ""}${t.artist} - ${t.title}`)
+      .join("\n");
+    _djSetsState.tab = "inspect";
+    _paintDjSetsView();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function submitTracklistInspect() {
+  const set_title = (document.getElementById("inspect-set-title")?.value || "Pasted DJ Set").trim();
+  const raw_tracklist = (document.getElementById("inspect-raw-tl")?.value || "").trim();
+  const train_brain = Boolean(document.getElementById("inspect-train-brain")?.checked);
+  if (!raw_tracklist) return toast("Paste a tracklist first.", "error");
+  _djSetsState.inspectTitle = set_title;
+  _djSetsState.inspectRawText = raw_tracklist;
+  try {
+    const res = await api("/api/dj-sets/inspect-tracklist", {
+      method: "POST",
+      body: JSON.stringify({ set_title, raw_tracklist, train_brain }),
+    });
+    _djSetsState.inspectResult = res;
+    if (res.brain_result) {
+      toast(`🧠 Tracklist inspected (${res.owned_pct}% owned) & Transition Brain updated!`, "success");
+    }
+    _paintDjSetsView();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+function openEditDjSetTracklistModal(setId) {
+  const item = (_djSetsState.data?.sets || []).find((s) => s.id === setId);
+  if (!item) return;
+  const prefill = (item.tracks || [])
+    .map((t) => `${typeof t.start_sec === "number" ? `${_fmtDurationHms(t.start_sec)} ` : ""}${t.artist} - ${t.title}`)
+    .join("\n");
+  openModal(
+    `✏ Tracklist & Auto-.cue — ${item.title}`,
+    "Paste timestamps or a 1001Tracklists tracklist. Deckarr regenerates the .cue chapter sheet and trains the DJ Transition Brain.",
+    `<textarea id="modal-djset-tl" rows="12" style="width:100%;" placeholder="00:00 Artist - Title&#10;05:30 Artist 2 - Title 2">${esc(prefill)}</textarea>`,
+    `
+      <button class="btn" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-primary" onclick="saveModalDjSetTracklist(${setId})">Save Tracklist &amp; Generate .cue</button>
+    `
+  );
+}
+
+async function saveModalDjSetTracklist(setId) {
+  const raw_tracklist = (document.getElementById("modal-djset-tl")?.value || "").trim();
+  if (!raw_tracklist) return toast("Tracklist cannot be empty.", "error");
+  try {
+    const res = await api(`/api/dj-sets/${setId}/tracklist`, {
+      method: "POST",
+      body: JSON.stringify({ raw_tracklist }),
+    });
+    closeModal();
+    toast(`Saved ${res.tracks_parsed} tracks${res.cue_written ? " + updated .cue chapters" : ""}!`, "success");
+    renderDjSetsView(true);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+function confirmDeleteDjSet(setId) {
+  const item = (_djSetsState.data?.sets || []).find((s) => s.id === setId);
+  if (!item) return;
+  openModal(
+    "Delete DJ Set",
+    item.title,
+    `
+      <p>Remove <strong>${esc(item.title)}</strong> from Deckarr's DJ Sets list?</p>
+      ${
+        item.audio_exists
+          ? `<label style="display:flex;align-items:center;gap:8px;margin-top:10px;color:var(--danger);cursor:pointer;">
+               <input type="checkbox" id="chk-delete-djset-files" />
+               Also permanently delete the downloaded audio, cover &amp; .cue files from disk
+             </label>`
+          : ""
+      }
+    `,
+    `
+      <button class="btn" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-danger" onclick="executeDeleteDjSet(${setId})">Delete</button>
+    `
+  );
+}
+
+async function executeDeleteDjSet(setId) {
+  const delFiles = Boolean(document.getElementById("chk-delete-djset-files")?.checked);
+  try {
+    await api(`/api/dj-sets/${setId}?delete_files=${delFiles ? "true" : "false"}`, { method: "DELETE" });
+    closeModal();
+    toast(delFiles ? "DJ Set and disk files deleted." : "DJ Set removed from list (files kept on disk).", "success");
+    renderDjSetsView(true);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function submitDjSubscription() {
+  const name = (document.getElementById("djsub-name")?.value || "").trim();
+  const source_url = (document.getElementById("djsub-url")?.value || "").trim();
+  const audio_format = document.getElementById("djsub-fmt")?.value || "mp3";
+  const max_episodes = parseInt(document.getElementById("djsub-max")?.value || "3", 10) || 3;
+  if (!name || !source_url) return toast("Fill in both name and feed URL.", "error");
+  try {
+    const res = await api("/api/dj-sets/subscriptions", {
+      method: "POST",
+      body: JSON.stringify({ name, source_url, audio_format, max_episodes, auto_download: true, check_now: true }),
+    });
+    const q = res.check?.queued_new || 0;
+    toast(`Following '${name}'${q > 0 ? ` — queued ${q} latest episode(s)!` : "!"}`, "success");
+    renderDjSetsView(true);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function followRadioPreset(idx) {
+  const p = _djSetsState.data?.presets?.[idx];
+  if (!p) return;
+  try {
+    const res = await api("/api/dj-sets/subscriptions", {
+      method: "POST",
+      body: JSON.stringify({
+        name: p.name,
+        source_url: p.source_url,
+        audio_format: p.audio_format || "mp3",
+        max_episodes: 3,
+        auto_download: true,
+        check_now: true,
+      }),
+    });
+    const q = res.check?.queued_new || 0;
+    toast(`Following ${p.name}${q > 0 ? ` — queued ${q} new episode(s)!` : "!"}`, "success");
+    renderDjSetsView(true);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function checkDjSubNow(subId) {
+  toast("Checking feed for new episodes...", "info");
+  try {
+    const res = await api(`/api/dj-sets/subscriptions/${subId}/check`, { method: "POST" });
+    toast(`Checked feed: ${res.discovered} found, ${res.queued_new} new queued.`, res.queued_new > 0 ? "success" : "info");
+    renderDjSetsView(true);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function removeDjSub(subId) {
+  try {
+    await api(`/api/dj-sets/subscriptions/${subId}`, { method: "DELETE" });
+    toast("Subscription removed (downloaded sets kept).", "info");
+    renderDjSetsView(true);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+/* --- Electronic Charts & Discover --- */
+
+async function renderElectronicChartsView(forceRefresh = false) {
+  _clearDjSetsPoll();
+  setHeader(
+    "Electronic Charts & Discover",
+    "Genre-focused electronic charts with live local ownership checks and 1-click Loose Tracks downloads.",
+    `<button class="btn btn-sm" onclick="renderElectronicChartsView(true)">&#8635; Refresh Charts</button>`
+  );
+
+  const container = document.getElementById("view-container");
+  _chartsState.loading = true;
+  container.innerHTML = `<div class="loading-state">Loading electronic charts &amp; checking local ownership...</div>`;
+
+  try {
+    const qs = new URLSearchParams({
+      genre: _chartsState.genre,
+      refresh: forceRefresh ? "true" : "false",
+    });
+    _chartsState.data = await api(`/api/charts?${qs.toString()}`);
+  } catch (err) {
+    container.innerHTML = `<div class="empty-state">Failed loading charts: ${esc(err.message)}</div>`;
+    return;
+  } finally {
+    _chartsState.loading = false;
+  }
+
+  _paintElectronicCharts();
+}
+
+function selectChartGenre(genreId) {
+  _chartsState.genre = genreId;
+  renderElectronicChartsView(false);
+}
+
+function setChartOwnershipFilter(f) {
+  _chartsState.filter = f;
+  _paintElectronicCharts();
+}
+
+function playChartLocalTrack(rank) {
+  const tr = (_chartsState.data?.tracks || []).find((t) => t.rank === rank);
+  if (tr && tr.local_track) playSingleLocalTrack(tr.local_track);
+}
+
+async function autoGrabTopMissingCharts() {
+  const missing = (_chartsState.data?.tracks || []).filter((t) => t.ownership === "missing").slice(0, 5);
+  if (!missing.length) return toast("You already own all visible chart tracks!", "info");
+  toast(`⚡ Auto-searching Soulseek/Prowlarr for top ${missing.length} missing chart tracks...`, "info");
+  try {
+    const out = await api("/api/dj-sets/grab-missing", {
+      method: "POST",
+      body: JSON.stringify({
+        tracks: missing.map((t) => ({ artist: t.artist, title: t.title })),
+      }),
+    });
+    toast(`⚡ Queued ${out.grabbed_count}/${out.requested} chart tracks → Loose Tracks!`, out.grabbed_count > 0 ? "success" : "info");
+    refreshSystemStatus();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+function _paintElectronicCharts() {
+  const container = document.getElementById("view-container");
+  const d = _chartsState.data;
+  if (!d) return;
+
+  const filtered = (d.tracks || []).filter((t) => {
+    if (_chartsState.filter === "missing") return t.ownership === "missing";
+    if (_chartsState.filter === "owned") return t.ownership === "loose" || t.ownership === "album";
+    return true;
+  });
+
+  const genreBtns = (d.genres || [])
+    .map(
+      (g) => `
+      <button class="djset-tab ${g.id === d.genre.id ? "active" : ""}" onclick="selectChartGenre(${jsStr(g.id)})">
+        ${esc(g.icon)} ${esc(g.name)}
+      </button>`
+    )
+    .join("");
+
+  container.innerHTML = `
+    <div class="chart-genre-bar">${genreBtns}</div>
+    <div class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+        <div>
+          <h3 style="margin:0;">${esc(d.genre.icon)} ${esc(d.genre.name)} — Top ${d.total}</h3>
+          <div class="muted" style="font-size:0.82rem;margin-top:2px;">
+            ${esc(d.genre.subtitle)} •
+            <span style="color:#34d399;">${d.owned_count} owned</span> •
+            <span style="color:#fbbf24;">${d.missing_count} missing</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <button class="btn btn-sm ${_chartsState.filter === "all" ? "btn-primary" : ""}" onclick="setChartOwnershipFilter('all')">All (${d.total})</button>
+          <button class="btn btn-sm ${_chartsState.filter === "missing" ? "btn-primary" : ""}" onclick="setChartOwnershipFilter('missing')">Missing (${d.missing_count})</button>
+          <button class="btn btn-sm ${_chartsState.filter === "owned" ? "btn-primary" : ""}" onclick="setChartOwnershipFilter('owned')">Owned (${d.owned_count})</button>
+          ${d.missing_count > 0 ? `<button class="btn btn-sm" onclick="autoGrabTopMissingCharts()">&#9889; Auto-Grab Top 5 Missing</button>` : ""}
+        </div>
+      </div>
+
+      ${
+        filtered.length
+          ? `<div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:42px;">#</th>
+                    <th>Track</th>
+                    <th>Release / Label</th>
+                    <th>Source</th>
+                    <th>Library Status</th>
+                    <th style="width:185px;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filtered
+                    .map((t) => {
+                      const lt = t.local_track;
+                      const alb = t.album_match;
+                      const cover = t.cover_url
+                        ? `<img class="chart-cover" src="${esc(t.cover_url)}" alt="" loading="lazy" onerror="this.style.display='none'" />`
+                        : `<div class="chart-cover" style="display:flex;align-items:center;justify-content:center;">&#127925;</div>`;
+                      let badge = `<span class="own-badge missing">Missing</span>`;
+                      let acts = `<button class="btn btn-sm btn-primary" onclick="openQuickLooseSearchModal(${jsStr(t.artist)}, ${jsStr(t.title)})">&#128269; Grab &#8594; Loose</button> <button class="btn btn-sm" onclick="openArtistDiscographyModal(${jsStr(t.artist)})" title="Browse Artist Discography">&#127908;</button>`;
+                      if (t.ownership === "loose" && lt) {
+                        badge = `<span class="own-badge loose">&#10003; In Loose${lt.format ? ` (${esc(lt.format)})` : ""}</span>`;
+                        acts = `<button class="btn btn-sm btn-primary" onclick="playChartLocalTrack(${t.rank})">&#9654; Play</button> <button class="btn btn-sm" onclick="openArtistDiscographyModal(${jsStr(t.artist)})" title="Browse Artist Discography">&#127908;</button>`;
+                      } else if (t.ownership === "album" && alb) {
+                        badge = `<span class="own-badge album">&#10003; In Album</span>`;
+                        acts = `<button class="btn btn-sm" onclick="openQuickLooseSearchModal(${jsStr(t.artist)}, ${jsStr(t.title)})">&#128269; Grab Loose</button> <button class="btn btn-sm" onclick="openArtistDiscographyModal(${jsStr(t.artist)})">&#127908;</button>`;
+                      }
+                      return `
+                        <tr>
+                          <td class="muted" style="font-weight:700;">#${t.rank}</td>
+                          <td>
+                            <div style="display:flex;align-items:center;gap:10px;">
+                              ${cover}
+                              <div>
+                                <div style="font-weight:700;">${esc(t.title)}</div>
+                                <div class="muted" style="font-size:0.79rem;"><a href="#" onclick="event.preventDefault();openArtistDiscographyModal(${jsStr(t.artist)})" style="color:var(--accent);text-decoration:none;">${esc(t.artist)}</a></div>
+                              </div>
+                            </div>
+                          </td>
+                          <td class="muted">${esc(t.album || "—")}${t.year ? ` (${t.year})` : ""}</td>
+                          <td><span class="chip">${esc(t.source)}</span></td>
+                          <td>${badge}</td>
+                          <td style="white-space:nowrap;">${acts}</td>
+                        </tr>`;
+                    })
+                    .join("")}
+                </tbody>
+              </table>
+            </div>`
+          : `<div class="empty-state">No tracks match this filter.</div>`
+      }
+    </div>
+  `;
+}
 
 /* --- Boot --- */
 

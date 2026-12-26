@@ -461,6 +461,17 @@ def _match_remote_status(item: DownloadItem, statuses):
     return None
 
 
+async def check_dj_set_subscriptions_job() -> None:
+    """Poll followed SoundCloud / Mixcloud / YouTube DJ set & radio show subscriptions."""
+    import asyncio
+    from app.services.dj_sets import check_all_subscriptions_sync
+
+    try:
+        await asyncio.to_thread(check_all_subscriptions_sync)
+    except Exception as exc:
+        logger.debug("DJ set subscription job error: %s", exc)
+
+
 def start_scheduler() -> None:
     if scheduler.running:
         return
@@ -483,6 +494,13 @@ def start_scheduler() -> None:
         "interval",
         minutes=60,
         id="auto_search_wanted",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        check_dj_set_subscriptions_job,
+        "interval",
+        hours=6,
+        id="check_dj_sets",
         replace_existing=True,
     )
     scheduler.start()

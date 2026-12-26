@@ -37,6 +37,7 @@
     selectedSeriesId: null,
     seriesList: [],
     looseTracks: [],
+    djSets: [],
     looseLoaded: false,
     looseLoading: false,
     looseError: "",
@@ -326,10 +327,21 @@
       toast(`Kon bibliotheek niet laden: ${err}`, "error");
     }
 
-    // Fetch loose tracks in background (with proper retry/error state)
+    // Fetch loose tracks & DJ sets in background
     loadLooseTracks(true);
+    loadDesktopDjSets();
 
     renderCurrentView();
+  }
+
+  async function loadDesktopDjSets() {
+    try {
+      const res = await api("/api/dj-sets");
+      appState.djSets = (res && Array.isArray(res.sets)) ? res.sets : [];
+      const b = document.getElementById("badge-djsets");
+      if (b) b.textContent = String(appState.djSets.filter((s) => s.audio_exists).length);
+      if (appState.activeView === "djsets") renderCurrentView();
+    } catch (_) {}
   }
 
   async function loadLooseTracks(force = false) {
@@ -1486,7 +1498,93 @@
       return;
     }
 
+    if (view === "djsets") {
+      renderDesktopDjSetsView(titleEl, subEl, actionsEl, container);
+      return;
+    }
+
     renderLibraryGridView(view, titleEl, subEl, actionsEl, container);
+  }
+
+  async function renderDesktopDjSetsView(titleEl, subEl, actionsEl, container) {
+    titleEl.textContent = "DJ Sets & Radio Shows";
+    subEl.textContent = "Gedownloade SoundCloud, Mixcloud & YouTube DJ sets van je Deckarr-server — direct afspeelbaar via Native WASAPI.";
+    actionsEl.innerHTML = `<button class="btn" id="btn-reload-djsets">&#8635; Vernieuwen</button>`;
+    document.getElementById("btn-reload-djsets").onclick = () => loadDesktopDjSets();
+
+    const playable = (appState.djSets || []).filter((s) => s.audio_exists);
+    if (!playable.length) {
+      container.innerHTML = `<div class="empty-state">Nog geen DJ Sets gedownload op je server. Download SoundCloud / Mixcloud / YouTube sets in de Deckarr Web UI onder <strong>DJ Sets &amp; Radio</strong>.</div>`;
+      return;
+    }
+
+    container.innerHTML = `
+      <div class="panel" style="padding:8px 12px;">
+        <table class="track-table">
+          <thead>
+            <tr>
+              <th style="width:42px;"></th>
+              <th>DJ / Show — Titel</th>
+              <th style="width:110px;">Platform</th>
+              <th style="width:82px;">Duur</th>
+              <th style="width:86px;">Chapters</th>
+              <th style="width:94px;">Decks</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${playable
+              .map(
+                (s, i) => `
+              <tr data-djs-idx="${i}" style="cursor:pointer;">
+                <td>&#9654; ${i + 1}</td>
+                <td><strong>${esc(s.uploader || "DJ Set")}</strong> — ${esc(s.title)}</td>
+                <td class="muted">${esc(s.platform || "")}</td>
+                <td class="muted">${formatTime(s.duration_sec || 0)}</td>
+                <td>${s.track_count ? `<span class="badge accent">${s.track_count} tracks</span>` : `<span class="muted">—</span>`}</td>
+                <td style="white-space:nowrap;">
+                  <button class="deck-load-btn load-a" data-djs-a="${i}" title="Laad in Deck A">A</button>
+                  <button class="deck-load-btn load-b" data-djs-b="${i}" title="Laad in Deck B">B</button>
+                </td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    const toQueueItem = (s) => ({
+      file_path: s.local_audio_path,
+      artist: s.uploader || "DJ Set",
+      title: s.title,
+      album: "DJ Sets",
+      label: `${s.uploader ? `${s.uploader} — ` : ""}${s.title}`,
+      cover_url: s.cover_url || "",
+      format: (s.audio_format || "MP3").toUpperCase(),
+      is_mixed_album: true,
+    });
+
+    container.querySelectorAll("tr[data-djs-idx]").forEach((tr) => {
+      tr.onclick = (e) => {
+        if (e.target.closest("[data-djs-a], [data-djs-b]")) return;
+        const i = parseInt(tr.dataset.djsIdx, 10);
+        if (playable[i]) playQueue([toQueueItem(playable[i])], 0);
+      };
+    });
+    container.querySelectorAll("[data-djs-a]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const i = parseInt(btn.dataset.djsA, 10);
+        if (playable[i]) loadTrackIntoDeck(0, toQueueItem(playable[i]));
+      };
+    });
+    container.querySelectorAll("[data-djs-b]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const i = parseInt(btn.dataset.djsB, 10);
+        if (playable[i]) loadTrackIntoDeck(1, toQueueItem(playable[i]));
+      };
+    });
   }
 
   function renderConnectPrompt(container) {

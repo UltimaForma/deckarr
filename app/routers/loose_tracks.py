@@ -74,6 +74,7 @@ def _allowed_media_roots(db: Session) -> list[Path]:
         "folder_series_unmixed",
         "folder_compilations",
         "folder_loose_tracks",
+        "folder_dj_sets",
     ):
         raw = get_setting(db, key, "").strip()
         if raw and Path(raw).is_absolute():

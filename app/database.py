@@ -303,6 +303,7 @@ def init_db() -> None:
             "folder_series_unmixed": "Series (Unmixed)",
             "folder_compilations": "Compilations",
             "folder_loose_tracks": "Loose Tracks",
+            "folder_dj_sets": "DJ Sets",
             "folder_template": "{Series}/{Volume} - {Title} ({Year})",
             "artist_folder_template": "{Artist}/{Year} - {Title}",
             "track_template": "{DiscTrack} - {Artist} - {TrackTitle}",
