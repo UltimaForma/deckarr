@@ -5,11 +5,42 @@ pub mod wasapi_out;
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutingMode {
+    StereoOnly,
+    Quad4ch,
+    DualDevice,
+    SplitMono,
+}
+
+impl Default for RoutingMode {
+    fn default() -> Self {
+        RoutingMode::StereoOnly
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DualBusFrame {
+    pub master_l: f64,
+    pub master_r: f64,
+    pub cue_l: f64,
+    pub cue_r: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioDeviceInfo {
     pub id: String,
     pub name: String,
     pub is_default: bool,
+    #[serde(default = "default_channels_2")]
+    pub shared_channels: u16,
+    #[serde(default)]
+    pub supports_4ch: bool,
+}
+
+fn default_channels_2() -> u16 {
+    2
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,6 +54,14 @@ pub struct OutputStatus {
     pub is_float: bool,
     pub format_label: String,
     pub warning: Option<String>,
+    #[serde(default = "default_channels_2")]
+    pub channels: u16,
+    #[serde(default)]
+    pub routing_mode: RoutingMode,
+    #[serde(default)]
+    pub cue_device_name: Option<String>,
+    #[serde(default)]
+    pub cue_active: bool,
 }
 
 impl Default for OutputStatus {
@@ -37,6 +76,10 @@ impl Default for OutputStatus {
             is_float: true,
             format_label: "Initializing WASAPI...".to_string(),
             warning: None,
+            channels: 2,
+            routing_mode: RoutingMode::StereoOnly,
+            cue_device_name: None,
+            cue_active: false,
         }
     }
 }
@@ -63,6 +106,11 @@ pub struct AudioSettings {
     pub muted: bool,
     pub device_id: String,      // "" = Windows Default
     pub wasapi_exclusive: bool, // true = bit-perfect Exclusive mode (falls back cleanly if unavailable)
+    pub routing_mode: RoutingMode,
+    pub cue_device_id: String,
+    pub cue_mix: f64,           // 0.0 = 100% PFL Cue .. 1.0 = 100% Master
+    pub cue_volume: f64,        // 0.0..1.0
+    pub crossfader_curve: String, // constant_power | linear | sharp_cut
 }
 
 impl Default for AudioSettings {
@@ -87,6 +135,11 @@ impl Default for AudioSettings {
             muted: false,
             device_id: String::new(),
             wasapi_exclusive: false,
+            routing_mode: RoutingMode::StereoOnly,
+            cue_device_id: String::new(),
+            cue_mix: 0.0,
+            cue_volume: 0.85,
+            crossfader_curve: "constant_power".to_string(),
         }
     }
 }
@@ -164,6 +217,52 @@ pub struct RecordingSummary {
     pub size_bytes: u64,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DeckSnapshot {
+    pub deck_index: usize,
+    pub loaded: bool,
+    pub loading: bool,
+    pub playing: bool,
+    pub position_sec: f64,
+    pub duration_sec: f64,
+    pub cue_sec: f64,
+    pub rate: f64,
+    pub base_bpm: Option<f64>,
+    pub effective_bpm: Option<f64>,
+    pub beat_phase: f32,
+    pub bar_phase: f32,
+    pub sync_locked: bool,
+    pub fader: f32,
+    pub trim_db: f32,
+    pub effective_gain: f32,
+    pub eq_low_db: f32,
+    pub eq_mid_db: f32,
+    pub eq_high_db: f32,
+    pub kill_low: bool,
+    pub kill_mid: bool,
+    pub kill_high: bool,
+    pub filter_val: f32,
+    pub pfl: bool,
+    pub peak_l_db: f32,
+    pub peak_r_db: f32,
+    pub file_path: String,
+    pub label: String,
+    pub camelot_key: Option<String>,
+    pub queue_index: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MixerSnapshot {
+    pub dj_manual_mode: bool,
+    pub crossfader: f32,
+    pub crossfader_curve: String,
+    pub cue_mix: f32,
+    pub cue_volume: f32,
+    pub cue_output_active: bool,
+    pub cue_output_label: String,
+    pub routing_mode: RoutingMode,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineStateSnapshot {
     pub playing: bool,
@@ -183,8 +282,12 @@ pub struct EngineStateSnapshot {
     pub recording_tracks: usize,
     pub peak_l_db: f32,
     pub peak_r_db: f32,
+    pub cue_peak_l_db: f32,
+    pub cue_peak_r_db: f32,
     pub limiter_gr_db: f32,
     pub bit_perfect_active: bool,
     pub output: OutputStatus,
+    pub decks: [DeckSnapshot; 2],
+    pub mixer: MixerSnapshot,
     pub last_error: Option<String>,
 }

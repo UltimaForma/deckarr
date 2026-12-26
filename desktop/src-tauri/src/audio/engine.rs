@@ -13,7 +13,10 @@ use parking_lot::Mutex;
 use super::decoder::{fetch_and_decode, DecodedTrack};
 use super::dsp::{db_to_linear, linear_to_db, DeckStripDsp, MasterDsp};
 use super::wasapi_out::{spawn_wasapi_stream, WasapiStreamHandle};
-use super::{AudioSettings, EngineStateSnapshot, OutputStatus, RecordingSummary, TrackMeta};
+use super::{
+    AudioSettings, DeckSnapshot, DualBusFrame, EngineStateSnapshot, MixerSnapshot, OutputStatus,
+    RecordingSummary, TrackMeta,
+};
 
 #[derive(Debug, Clone)]
 pub enum EngineNotification {
@@ -21,6 +24,70 @@ pub enum EngineNotification {
     TrackEnded { queue_index: i32 },
     ActiveDeckChanged { queue_index: i32, meta: TrackMeta },
     TransitionStatus { message: String },
+}
+
+#[derive(Debug, Clone)]
+struct DeckManualControl {
+    fader: f64,
+    trim_db: f64,
+    eq_low_db: f64,
+    eq_mid_db: f64,
+    eq_high_db: f64,
+    kill_low: bool,
+    kill_mid: bool,
+    kill_high: bool,
+    filter_val: f64,
+    pfl: bool,
+    sync_locked: bool,
+    cue_sec: f64,
+    cue_previewing: bool,
+    smoothed_gain: f64,
+    jog_touch: bool,
+    nudge_rate_offset: f64,
+    nudge_hold_sec: f64,
+    peak_l: f64,
+    peak_r: f64,
+    loading: bool,
+    pending_meta: Option<TrackMeta>,
+}
+
+impl DeckManualControl {
+    fn new(initial_gain: f64) -> Self {
+        Self {
+            fader: 1.0,
+            trim_db: 0.0,
+            eq_low_db: 0.0,
+            eq_mid_db: 0.0,
+            eq_high_db: 0.0,
+            kill_low: false,
+            kill_mid: false,
+            kill_high: false,
+            filter_val: 0.0,
+            pfl: false,
+            sync_locked: false,
+            cue_sec: 0.0,
+            cue_previewing: false,
+            smoothed_gain: initial_gain,
+            jog_touch: false,
+            nudge_rate_offset: 0.0,
+            nudge_hold_sec: 0.0,
+            peak_l: 0.0,
+            peak_r: 0.0,
+            loading: false,
+            pending_meta: None,
+        }
+    }
+
+    fn reset_eq_and_filter(&mut self) {
+        self.trim_db = 0.0;
+        self.eq_low_db = 0.0;
+        self.eq_mid_db = 0.0;
+        self.eq_high_db = 0.0;
+        self.kill_low = false;
+        self.kill_mid = false;
+        self.kill_high = false;
+        self.filter_val = 0.0;
+    }
 }
 
 struct Deck {
@@ -32,10 +99,11 @@ struct Deck {
     target_rate: f64,   // smooth pitch recovery target after mix
     recovery_rate_per_sec: f64,
     strip: DeckStripDsp,
+    manual: DeckManualControl,
 }
 
 impl Deck {
-    fn new() -> Self {
+    fn new(initial_gain: f64) -> Self {
         Self {
             track: None,
             meta: None,
@@ -45,6 +113,7 @@ impl Deck {
             target_rate: 1.0,
             recovery_rate_per_sec: 0.0,
             strip: DeckStripDsp::new(),
+            manual: DeckManualControl::new(initial_gain),
         }
     }
 
@@ -331,6 +400,11 @@ struct SharedState {
     transition_status: String,
     peak_l: f64,
     peak_r: f64,
+    cue_peak_l: f64,
+    cue_peak_r: f64,
+    dj_manual_mode: bool,
+    crossfader: f64, // -1.0 (Deck A) .. 0.0 (center, both 1.0) .. +1.0 (Deck B)
+    manual_pll_acc_sec: f64,
     last_error: Option<String>,
     pending_reopen_rate: Option<u32>,
     notify_cb: Option<Arc<dyn Fn(EngineNotification) + Send + Sync>>,
@@ -600,7 +674,7 @@ impl MixRecorder {
 
 impl SharedState {
     fn new(sample_rate: u32) -> Self {
-        let mut decks = [Deck::new(), Deck::new()];
+        let mut decks = [Deck::new(1.0), Deck::new(0.0)];
         decks[0].strip.xfade_gain = 1.0;
         decks[1].strip.xfade_gain = 0.0;
         Self {
@@ -622,11 +696,143 @@ impl SharedState {
             transition_status: String::new(),
             peak_l: 0.0,
             peak_r: 0.0,
+            cue_peak_l: 0.0,
+            cue_peak_r: 0.0,
+            dj_manual_mode: false,
+            crossfader: 0.0,
+            manual_pll_acc_sec: 0.0,
             last_error: None,
             pending_reopen_rate: None,
             notify_cb: None,
             recorder: None,
         }
+    }
+
+    fn crossfader_gains(xf: f64, curve: &str) -> (f64, f64) {
+        let x = xf.clamp(-1.0, 1.0);
+        match curve {
+            "linear" => {
+                let ga = if x > 0.0 { 1.0 - x } else { 1.0 };
+                let gb = if x < 0.0 { 1.0 + x } else { 1.0 };
+                (ga.clamp(0.0, 1.0), gb.clamp(0.0, 1.0))
+            }
+            "sharp_cut" => {
+                let ga = if x > 0.85 {
+                    ((1.0 - x) / 0.15).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let gb = if x < -0.85 {
+                    ((1.0 + x) / 0.15).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                (ga, gb)
+            }
+            _ => {
+                // Pioneer DJM/DDJ dip-less constant-power: 0 dB (1.0) at center on both decks
+                let ga = if x > 0.0 { (x * FRAC_PI_2).cos() } else { 1.0 };
+                let gb = if x < 0.0 { ((-x) * FRAC_PI_2).cos() } else { 1.0 };
+                (ga.clamp(0.0, 1.0), gb.clamp(0.0, 1.0))
+            }
+        }
+    }
+
+    fn apply_manual_strip_dsp(&mut self, idx: usize) {
+        if idx >= 2 || self.transition.is_some() {
+            return;
+        }
+        let sr = self.dsp.sample_rate.max(8_000) as f64;
+        let m = self.decks[idx].manual.clone();
+        let strip = &mut self.decks[idx].strip;
+
+        strip.trim_gain = db_to_linear(m.trim_db.clamp(-18.0, 12.0));
+
+        // 3-Band Club EQ + Kill switches
+        if m.kill_low || m.eq_low_db <= -24.5 {
+            strip.low_cut.set_highpass(sr, 260.0, 0.72);
+            strip.low_shelf.set_lowshelf(sr, 220.0, -24.0);
+        } else {
+            strip.low_cut.set_bypass();
+            if m.eq_low_db.abs() < 0.05 {
+                strip.low_shelf.set_bypass();
+            } else {
+                strip
+                    .low_shelf
+                    .set_lowshelf(sr, 220.0, m.eq_low_db.clamp(-24.0, 6.0));
+            }
+        }
+
+        if m.kill_mid || m.eq_mid_db <= -24.5 {
+            strip.mid_peak.set_peaking(sr, 1000.0, 0.65, -28.0);
+        } else if m.eq_mid_db.abs() < 0.05 {
+            strip.mid_peak.set_bypass();
+        } else {
+            strip
+                .mid_peak
+                .set_peaking(sr, 1000.0, 0.70, m.eq_mid_db.clamp(-24.0, 6.0));
+        }
+
+        if m.kill_high || m.eq_high_db <= -24.5 {
+            strip.high_shelf.set_highshelf(sr, 5500.0, -26.0);
+        } else if m.eq_high_db.abs() < 0.05 {
+            strip.high_shelf.set_bypass();
+        } else {
+            strip
+                .high_shelf
+                .set_highshelf(sr, 5500.0, m.eq_high_db.clamp(-24.0, 6.0));
+        }
+
+        // Bipolar Pioneer Color Filter (-1.0 = LPF, 0.0 = Bypass, +1.0 = HPF)
+        if m.filter_val < -0.02 {
+            let p = ((-m.filter_val - 0.02) / 0.98).clamp(0.0, 1.0);
+            let freq = 18_000.0 * (140.0 / 18_000.0_f64).powf(p);
+            strip.lpf.set_lowpass(sr, freq, 1.10);
+            strip.hpf.set_bypass();
+        } else if m.filter_val > 0.02 {
+            let p = ((m.filter_val - 0.02) / 0.98).clamp(0.0, 1.0);
+            let freq = 30.0 * (6_800.0 / 30.0_f64).powf(p);
+            strip.hpf.set_highpass(sr, freq, 1.10);
+            if m.kill_high {
+                strip.lpf.set_lowpass(sr, 3_600.0, 0.75);
+            } else {
+                strip.lpf.set_bypass();
+            }
+        } else {
+            strip.hpf.set_bypass();
+            if m.kill_high {
+                strip.lpf.set_lowpass(sr, 3_600.0, 0.75);
+            } else {
+                strip.lpf.set_bypass();
+            }
+        }
+    }
+
+    fn takeover_transition_if_active(&mut self) {
+        if self.transition.is_none() {
+            return;
+        }
+        let g0 = self.decks[0].strip.xfade_gain.clamp(0.0, 1.0);
+        let g1 = self.decks[1].strip.xfade_gain.clamp(0.0, 1.0);
+        self.transition = None;
+        self.transition_status.clear();
+        self.dsp.echo.feedback = 0.0;
+        self.decks[0].strip.echo_send = 0.0;
+        self.decks[0].strip.reverb_send = 0.0;
+        self.decks[1].strip.echo_send = 0.0;
+        self.decks[1].strip.reverb_send = 0.0;
+        self.crossfader = 0.0;
+        self.decks[0].manual.fader = g0;
+        self.decks[0].manual.smoothed_gain = g0;
+        self.decks[1].manual.fader = g1;
+        self.decks[1].manual.smoothed_gain = g1;
+        self.dj_manual_mode = true;
+        self.apply_manual_strip_dsp(0);
+        self.apply_manual_strip_dsp(1);
+        self.refresh_dsp();
+        self.emit(EngineNotification::TransitionStatus {
+            message: String::new(),
+        });
     }
 
     fn emit(&self, ev: EngineNotification) {
@@ -667,7 +873,8 @@ impl SharedState {
 
     fn refresh_dsp(&mut self) {
         let is_direct_single = (self.settings.mode == "direct" || self.settings.dsp_bypass)
-            && self.transition.is_none();
+            && self.transition.is_none()
+            && !self.dj_manual_mode;
         self.dsp.apply_eq_and_dsp(
             self.settings.preamp_db,
             &self.settings.eq_gains,
@@ -1381,17 +1588,31 @@ impl SharedState {
         }
     }
 
-    fn render_audio(&mut self, out_sr: u32, out_frames: &mut [(f64, f64)]) {
+    fn render_audio(&mut self, out_sr: u32, out_frames: &mut [DualBusFrame]) {
         if self.dsp.sample_rate != out_sr {
             self.dsp = MasterDsp::new(out_sr);
             self.refresh_dsp();
+            if self.dj_manual_mode && self.transition.is_none() {
+                self.apply_manual_strip_dsp(0);
+                self.apply_manual_strip_dsp(1);
+            }
         }
 
         let inv_out_sr = 1.0 / (out_sr.max(8_000) as f64);
         let dt_block = (out_frames.len() as f64) * inv_out_sr;
 
-        // Check preload & transition triggers once per block
-        if self.decks[self.active_idx].playing && self.transition.is_none() {
+        // Decay temporary jog/pitch-bend nudges smoothly
+        for d in &mut self.decks {
+            if d.manual.nudge_hold_sec > 0.0 {
+                d.manual.nudge_hold_sec = (d.manual.nudge_hold_sec - dt_block).max(0.0);
+                if d.manual.nudge_hold_sec <= 0.0 {
+                    d.manual.nudge_rate_offset = 0.0;
+                }
+            }
+        }
+
+        // Check preload & transition triggers once per block (paused in Manual DJ Mode)
+        if !self.dj_manual_mode && self.decks[self.active_idx].playing && self.transition.is_none() {
             if let Some((mode, trigger_sec, trans_sec, _)) = self.compute_trigger_sec() {
                 let pos = self.decks[self.active_idx].position_sec();
                 let cur_q = self.decks[self.active_idx]
@@ -1434,9 +1655,61 @@ impl SharedState {
             }
         }
 
+        // Closed-loop Beat-Sync PLL in Manual DJ Mode when one deck is Sync-locked to the other
+        if self.dj_manual_mode
+            && self.transition.is_none()
+            && self.decks[0].playing
+            && self.decks[1].playing
+        {
+            self.manual_pll_acc_sec += dt_block;
+            if self.manual_pll_acc_sec >= 0.08 {
+                self.manual_pll_acc_sec = 0.0;
+                let sync_pair = if self.decks[1].manual.sync_locked && !self.decks[0].manual.sync_locked {
+                    Some((0usize, 1usize))
+                } else if self.decks[0].manual.sync_locked && !self.decks[1].manual.sync_locked {
+                    Some((1usize, 0usize))
+                } else {
+                    None
+                };
+                if let Some((master_i, slave_i)) = sync_pair {
+                    if let (Some(mm), Some(ms)) = (&self.decks[master_i].meta, &self.decks[slave_i].meta) {
+                        let gm = CleanBeatgrid::from_meta(mm);
+                        let gs = CleanBeatgrid::from_meta(ms);
+                        if let (Some(bm), Some(bs)) = (gm.bpm, gs.bpm) {
+                            let master_bpm = bm * self.decks[master_i].rate;
+                            let mut ratio = master_bpm / bs;
+                            if ratio > 1.8 && ratio < 2.2 {
+                                ratio /= 2.0;
+                            } else if ratio > 0.45 && ratio < 0.56 {
+                                ratio *= 2.0;
+                            }
+                            if (0.84..=1.16).contains(&ratio) {
+                                let err_beats = CleanBeatgrid::phase_error_beats(
+                                    &gm,
+                                    self.decks[master_i].position_sec(),
+                                    &gs,
+                                    self.decks[slave_i].position_sec(),
+                                );
+                                let err_sec = err_beats * (60.0 / master_bpm.max(40.0));
+                                let p_nudge = if err_sec.abs() > 0.002 {
+                                    (err_sec * 0.25).clamp(-0.006, 0.006)
+                                } else {
+                                    0.0
+                                };
+                                self.decks[slave_i].rate = (ratio * (1.0 + p_nudge)).clamp(0.84, 1.16);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Smooth pitch-ride recovery on active deck after an automix transition
         let a_idx = self.active_idx;
-        if self.decks[a_idx].recovery_rate_per_sec > 0.0 && self.transition.is_none() {
+        if !self.dj_manual_mode
+            && self.decks[a_idx].recovery_rate_per_sec > 0.0
+            && self.transition.is_none()
+        {
             let step = self.decks[a_idx].recovery_rate_per_sec * dt_block;
             let cur = self.decks[a_idx].rate;
             let tgt = self.decks[a_idx].target_rate;
@@ -1456,10 +1729,29 @@ impl SharedState {
             self.settings.volume.clamp(0.0, 1.0)
         };
         let bypass_dsp = (self.settings.mode == "direct" || self.settings.dsp_bypass)
-            && self.transition.is_none();
+            && self.transition.is_none()
+            && !self.dj_manual_mode;
+
+        let cue_mix = self.settings.cue_mix.clamp(0.0, 1.0);
+        let cue_vol = self.settings.cue_volume.clamp(0.0, 1.0);
+        let g_pfl = ((1.0 - cue_mix) * FRAC_PI_2).sin();
+        let g_mst = (cue_mix * FRAC_PI_2).sin();
+
+        let (xf_a, xf_b) =
+            Self::crossfader_gains(self.crossfader, &self.settings.crossfader_curve);
+        let manual_targets = [
+            self.decks[0].manual.fader.clamp(0.0, 1.0) * xf_a,
+            self.decks[1].manual.fader.clamp(0.0, 1.0) * xf_b,
+        ];
+        // 15 ms one-pole gain smoother eliminates zipper noise on manual faders/crossfader
+        let gain_smooth_alpha = 1.0 - (-1.0 / (0.015 * (out_sr.max(8_000) as f64))).exp();
 
         let mut block_peak_l = 0.0_f64;
         let mut block_peak_r = 0.0_f64;
+        let mut block_cue_peak_l = 0.0_f64;
+        let mut block_cue_peak_r = 0.0_f64;
+        let mut deck_peaks_l = [0.0_f64; 2];
+        let mut deck_peaks_r = [0.0_f64; 2];
         let mut ended_queue_idx: Option<i32> = None;
         let mut rec_pcm: Option<Vec<i16>> = if self.recorder.is_some() {
             Some(Vec::with_capacity(out_frames.len() * 2))
@@ -1470,12 +1762,16 @@ impl SharedState {
         for frame in out_frames.iter_mut() {
             if self.transition.is_some() {
                 self.update_transition_dsp(out_sr, inv_out_sr);
+            } else if self.dj_manual_mode {
+                for d_idx in 0..2 {
+                    let sg = &mut self.decks[d_idx].manual.smoothed_gain;
+                    *sg += (manual_targets[d_idx] - *sg) * gain_smooth_alpha;
+                    self.decks[d_idx].strip.xfade_gain = *sg;
+                }
             }
 
-            // 0.000 ms sample-exact Gapless / Direct handover:
-            // If the active deck reached its final sample and standby Deck B is already decoded in RAM,
-            // switch active_idx on THIS EXACT SAMPLE with zero silent samples and zero overlap!
-            if self.transition.is_none() {
+            // 0.000 ms sample-exact Gapless / Direct handover (disabled in Manual DJ Mode)
+            if self.transition.is_none() && !self.dj_manual_mode {
                 let a_idx = self.active_idx;
                 let reached_end = self.decks[a_idx].playing
                     && self.decks[a_idx]
@@ -1540,6 +1836,9 @@ impl SharedState {
 
             let mut sum_l = 0.0;
             let mut sum_r = 0.0;
+            let mut pfl_l = 0.0;
+            let mut pfl_r = 0.0;
+            let mut pfl_count = 0u8;
             let mut echo_in_l = 0.0;
             let mut echo_in_r = 0.0;
             let mut rev_in_l = 0.0;
@@ -1555,21 +1854,45 @@ impl SharedState {
                     continue;
                 };
 
+                if self.dj_manual_mode && deck.frame_pos >= (track.total_frames as f64) {
+                    deck.playing = false;
+                    deck.frame_pos = track.total_frames.saturating_sub(1) as f64;
+                    continue;
+                }
+
                 let (raw_l, raw_r) = track.sample_cubic(deck.frame_pos);
-                let step = (track.sample_rate as f64 * inv_out_sr) * deck.rate;
-                deck.frame_pos += step;
+                if !deck.manual.jog_touch {
+                    let eff_rate = (deck.rate + deck.manual.nudge_rate_offset).clamp(0.5, 2.0);
+                    let step = (track.sample_rate as f64 * inv_out_sr) * eff_rate;
+                    deck.frame_pos += step;
+                }
 
                 if bypass_dsp && d_idx == self.active_idx {
                     sum_l += raw_l;
                     sum_r += raw_r;
+                    deck_peaks_l[d_idx] = deck_peaks_l[d_idx].max(raw_l.abs());
+                    deck_peaks_r[d_idx] = deck_peaks_r[d_idx].max(raw_r.abs());
+                    if deck.manual.pfl {
+                        pfl_l += raw_l;
+                        pfl_r += raw_r;
+                        pfl_count += 1;
+                    }
                 } else {
-                    let ((dl, dr), (el, er), (rl, rr)) = deck.strip.process(raw_l, raw_r);
+                    let ((dl, dr), (pl, pr), (el, er), (rl, rr)) =
+                        deck.strip.process(raw_l, raw_r);
                     sum_l += dl;
                     sum_r += dr;
                     echo_in_l += el;
                     echo_in_r += er;
                     rev_in_l += rl;
                     rev_in_r += rr;
+                    deck_peaks_l[d_idx] = deck_peaks_l[d_idx].max(pl.abs());
+                    deck_peaks_r[d_idx] = deck_peaks_r[d_idx].max(pr.abs());
+                    if deck.manual.pfl {
+                        pfl_l += pl;
+                        pfl_r += pr;
+                        pfl_count += 1;
+                    }
                 }
             }
 
@@ -1580,6 +1903,7 @@ impl SharedState {
                 sum_r += er + rr;
             }
 
+            // Master bus processing (Recording ALWAYS taps clean Master ONLY, never Cue!)
             let (proc_l, proc_r) = self.dsp.process(sum_l, sum_r, bypass_dsp);
             if let Some(buf) = rec_pcm.as_mut() {
                 buf.push((proc_l.clamp(-1.0, 1.0) * 32767.0).round() as i16);
@@ -1588,10 +1912,35 @@ impl SharedState {
             let final_l = proc_l * vol;
             let final_r = proc_r * vol;
 
+            // Headphone Cue bus: equal-power PFL <-> Pre-Volume Master blend + soft ceiling
+            if pfl_count >= 2 {
+                pfl_l *= 0.707_106_781_186_547_6;
+                pfl_r *= 0.707_106_781_186_547_6;
+            }
+            let raw_cue_l = (pfl_l * g_pfl + proc_l * g_mst) * cue_vol;
+            let raw_cue_r = (pfl_r * g_pfl + proc_r * g_mst) * cue_vol;
+            let cue_l = if raw_cue_l.abs() > 0.92 {
+                raw_cue_l.signum() * (0.92 + 0.06 * ((raw_cue_l.abs() - 0.92) / 0.06).tanh())
+            } else {
+                raw_cue_l
+            };
+            let cue_r = if raw_cue_r.abs() > 0.92 {
+                raw_cue_r.signum() * (0.92 + 0.06 * ((raw_cue_r.abs() - 0.92) / 0.06).tanh())
+            } else {
+                raw_cue_r
+            };
+
             block_peak_l = block_peak_l.max(final_l.abs());
             block_peak_r = block_peak_r.max(final_r.abs());
+            block_cue_peak_l = block_cue_peak_l.max(cue_l.abs());
+            block_cue_peak_r = block_cue_peak_r.max(cue_r.abs());
 
-            *frame = (final_l, final_r);
+            *frame = DualBusFrame {
+                master_l: final_l,
+                master_r: final_r,
+                cue_l,
+                cue_r,
+            };
         }
 
         if let (Some(buf), Some(rec)) = (rec_pcm, self.recorder.as_mut()) {
@@ -1601,9 +1950,17 @@ impl SharedState {
             }
         }
 
-        // Smooth decay peak meters for UI
+        // Smooth decay peak meters for Master, Headphone Cue, and Per-Deck channel strips
         self.peak_l = block_peak_l.max(self.peak_l * 0.82);
         self.peak_r = block_peak_r.max(self.peak_r * 0.82);
+        self.cue_peak_l = block_cue_peak_l.max(self.cue_peak_l * 0.82);
+        self.cue_peak_r = block_cue_peak_r.max(self.cue_peak_r * 0.82);
+        for d_idx in 0..2 {
+            self.decks[d_idx].manual.peak_l =
+                deck_peaks_l[d_idx].max(self.decks[d_idx].manual.peak_l * 0.82);
+            self.decks[d_idx].manual.peak_r =
+                deck_peaks_r[d_idx].max(self.decks[d_idx].manual.peak_r * 0.82);
+        }
 
         if let Some(q_idx) = ended_queue_idx {
             self.emit(EngineNotification::TrackEnded { queue_index: q_idx });
@@ -1617,6 +1974,7 @@ pub struct NativeAudioEngine {
     stream: Mutex<Option<WasapiStreamHandle>>,
     load_gen: Arc<AtomicU64>,
     preload_gen: Arc<AtomicU64>,
+    deck_load_gens: [Arc<AtomicU64>; 2],
 }
 
 impl NativeAudioEngine {
@@ -1629,6 +1987,7 @@ impl NativeAudioEngine {
             stream: Mutex::new(None),
             load_gen: Arc::new(AtomicU64::new(0)),
             preload_gen: Arc::new(AtomicU64::new(0)),
+            deck_load_gens: [Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0))],
         };
         let _ = engine.reopen_output(44_100);
         engine
@@ -1650,16 +2009,29 @@ impl NativeAudioEngine {
             }
         }
 
-        let (device_id, exclusive) = {
+        let (device_id, exclusive, routing_mode, cue_device_id) = {
             let st = self.state.lock();
-            (st.settings.device_id.clone(), st.settings.wasapi_exclusive)
+            (
+                st.settings.device_id.clone(),
+                st.settings.wasapi_exclusive,
+                st.settings.routing_mode,
+                st.settings.cue_device_id.clone(),
+            )
         };
 
         let state_cb = Arc::clone(&self.state);
         let status_arc = Arc::clone(&self.output_status);
-        match spawn_wasapi_stream(device_id, exclusive, preferred_sr, status_arc, move |sr, buf| {
-            state_cb.lock().render_audio(sr, buf);
-        }) {
+        match spawn_wasapi_stream(
+            device_id,
+            exclusive,
+            preferred_sr,
+            routing_mode,
+            cue_device_id,
+            status_arc,
+            move |sr, buf| {
+                state_cb.lock().render_audio(sr, buf);
+            },
+        ) {
             Ok(handle) => {
                 *self.stream.lock() = Some(handle);
                 self.state.lock().last_error = None;
@@ -1948,17 +2320,19 @@ impl NativeAudioEngine {
     }
 
     pub fn update_settings(&self, new_settings: AudioSettings) -> Result<OutputStatus, String> {
-        let (device_changed, exclusive_changed, active_sr) = {
+        let (needs_reopen, active_sr) = {
             let mut st = self.state.lock();
-            let dev_ch = st.settings.device_id != new_settings.device_id;
-            let excl_ch = st.settings.wasapi_exclusive != new_settings.wasapi_exclusive;
+            let reopen = st.settings.device_id != new_settings.device_id
+                || st.settings.wasapi_exclusive != new_settings.wasapi_exclusive
+                || st.settings.routing_mode != new_settings.routing_mode
+                || st.settings.cue_device_id != new_settings.cue_device_id;
             st.settings = new_settings;
             st.refresh_dsp();
             let sr = st.decks[st.active_idx].sample_rate();
-            (dev_ch, excl_ch, sr)
+            (reopen, sr)
         };
 
-        if device_changed || exclusive_changed {
+        if needs_reopen {
             self.reopen_output(active_sr)
         } else {
             Ok(self.output_status.lock().clone())
@@ -1967,6 +2341,492 @@ impl NativeAudioEngine {
 
     pub fn get_settings(&self) -> AudioSettings {
         self.state.lock().settings.clone()
+    }
+
+    // =========================================================================
+    // Dual-Deck Manual DJ Mode & Mixer Controls (UI + USB-MIDI Hardware)
+    // =========================================================================
+
+    pub fn dj_set_mode(&self, enabled: bool) {
+        let mut st = self.state.lock();
+        if st.dj_manual_mode == enabled {
+            return;
+        }
+        st.dj_manual_mode = enabled;
+        if enabled {
+            // Smoothly inherit active gains without any volume jump
+            let a = st.active_idx;
+            let b = 1 - a;
+            st.crossfader = 0.0;
+            if st.transition.is_some() {
+                let g0 = st.decks[0].strip.xfade_gain.clamp(0.0, 1.0);
+                let g1 = st.decks[1].strip.xfade_gain.clamp(0.0, 1.0);
+                st.decks[0].manual.fader = g0;
+                st.decks[0].manual.smoothed_gain = g0;
+                st.decks[1].manual.fader = g1;
+                st.decks[1].manual.smoothed_gain = g1;
+            } else {
+                st.decks[a].manual.fader = 1.0;
+                st.decks[a].manual.smoothed_gain = 1.0;
+                st.decks[b].manual.fader = 1.0;
+                st.decks[b].manual.smoothed_gain = if st.decks[b].playing {
+                    st.decks[b].strip.xfade_gain.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+            }
+            st.apply_manual_strip_dsp(0);
+            st.apply_manual_strip_dsp(1);
+        } else {
+            // Returning to listening mode: reset manual EQ/filter on active deck cleanly
+            if st.transition.is_none() {
+                let a = st.active_idx;
+                let b = 1 - a;
+                st.decks[b].playing = false;
+                st.decks[b].strip.reset_neutral(0.0);
+                st.decks[a].strip.reset_neutral(1.0);
+                st.decks[a].manual.reset_eq_and_filter();
+                st.decks[b].manual.reset_eq_and_filter();
+                st.decks[a].manual.sync_locked = false;
+                st.decks[b].manual.sync_locked = false;
+            }
+        }
+        st.refresh_dsp();
+    }
+
+    pub fn dj_load_deck(&self, deck_idx: usize, url: String, meta: TrackMeta) {
+        if deck_idx >= 2 {
+            return;
+        }
+        let gen = self.deck_load_gens[deck_idx].fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let mut st = self.state.lock();
+            st.dj_manual_mode = true;
+            st.decks[deck_idx].playing = false;
+            st.decks[deck_idx].manual.loading = true;
+            st.decks[deck_idx].manual.pending_meta = Some(meta.clone());
+            st.decks[deck_idx].manual.sync_locked = false;
+            st.decks[deck_idx].manual.reset_eq_and_filter();
+            st.decks[deck_idx].meta = Some(meta.clone());
+            st.last_error = None;
+        }
+
+        let state = Arc::clone(&self.state);
+        let load_gen = Arc::clone(&self.deck_load_gens[deck_idx]);
+        let hint = meta.file_path.clone();
+
+        thread::spawn(move || match fetch_and_decode(&url, &hint) {
+            Ok(decoded) => {
+                if load_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                let sr = decoded.sample_rate as f64;
+                let max_f = decoded.total_frames.saturating_sub(1) as f64;
+                let mut st = state.lock();
+                let final_meta = match st.decks[deck_idx].manual.pending_meta.take() {
+                    Some(m) if m.file_path == meta.file_path => m,
+                    _ => meta,
+                };
+                let cue_sec = final_meta
+                    .mix_in_sec
+                    .filter(|c| c.is_finite() && *c >= 0.0 && *c < decoded.duration_sec - 2.0)
+                    .unwrap_or(0.0);
+                st.decks[deck_idx].track = Some(decoded);
+                st.decks[deck_idx].meta = Some(final_meta);
+                st.decks[deck_idx].manual.cue_sec = cue_sec;
+                st.decks[deck_idx].frame_pos = (cue_sec * sr).min(max_f);
+                st.decks[deck_idx].rate = 1.0;
+                st.decks[deck_idx].target_rate = 1.0;
+                st.decks[deck_idx].recovery_rate_per_sec = 0.0;
+                st.decks[deck_idx].playing = false;
+                st.decks[deck_idx].manual.loading = false;
+                let sg = st.decks[deck_idx].manual.smoothed_gain;
+                st.decks[deck_idx].strip.reset_neutral(sg);
+                st.apply_manual_strip_dsp(deck_idx);
+                st.apply_replay_gain_to_deck(deck_idx);
+                if deck_idx != st.active_idx {
+                    st.standby_ready = true;
+                    st.standby_meta_ready = st.decks[deck_idx]
+                        .meta
+                        .as_ref()
+                        .map(|m| !m.downbeats.is_empty())
+                        .unwrap_or(false);
+                }
+                st.refresh_dsp();
+            }
+            Err(err) => {
+                if load_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                let mut st = state.lock();
+                st.decks[deck_idx].manual.loading = false;
+                st.last_error = Some(err);
+            }
+        });
+    }
+
+    pub fn dj_update_deck_meta(&self, deck_idx: usize, meta: TrackMeta) {
+        if deck_idx >= 2 {
+            return;
+        }
+        let mut st = self.state.lock();
+        if let Some(pending) = &st.decks[deck_idx].manual.pending_meta {
+            if pending.file_path == meta.file_path {
+                st.decks[deck_idx].manual.pending_meta = Some(meta.clone());
+            }
+        }
+        if let Some(existing) = &st.decks[deck_idx].meta {
+            if existing.file_path == meta.file_path {
+                let dur = st.decks[deck_idx].duration_sec();
+                let was_at_zero = !st.decks[deck_idx].playing && st.decks[deck_idx].position_sec() < 0.05;
+                if was_at_zero {
+                    if let Some(cue) = meta.mix_in_sec.filter(|c| c.is_finite() && *c > 0.0 && *c < dur - 2.0) {
+                        st.decks[deck_idx].manual.cue_sec = cue;
+                        let sr = st.decks[deck_idx].sample_rate() as f64;
+                        st.decks[deck_idx].frame_pos = cue * sr;
+                    }
+                }
+                st.decks[deck_idx].meta = Some(meta);
+                st.apply_replay_gain_to_deck(deck_idx);
+            }
+        }
+    }
+
+    pub fn dj_deck_set_playing(&self, deck_idx: usize, playing: bool) {
+        if deck_idx >= 2 {
+            return;
+        }
+        let mut st = self.state.lock();
+        if st.decks[deck_idx].track.is_none() {
+            return;
+        }
+        st.decks[deck_idx].manual.cue_previewing = false;
+        st.decks[deck_idx].playing = playing;
+        if playing {
+            let fader_open = st.decks[deck_idx].manual.fader > 0.25;
+            if fader_open {
+                if let Some(meta) = st.decks[deck_idx].meta.clone() {
+                    if let Some(rec) = st.recorder.as_mut() {
+                        rec.log_track(&meta);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn dj_deck_toggle_play(&self, deck_idx: usize) -> bool {
+        if deck_idx >= 2 {
+            return false;
+        }
+        let mut st = self.state.lock();
+        if st.decks[deck_idx].track.is_none() {
+            return false;
+        }
+        let next = !st.decks[deck_idx].playing;
+        st.decks[deck_idx].manual.cue_previewing = false;
+        st.decks[deck_idx].playing = next;
+        if next {
+            let fader_open = st.decks[deck_idx].manual.fader > 0.25;
+            if fader_open {
+                if let Some(meta) = st.decks[deck_idx].meta.clone() {
+                    if let Some(rec) = st.recorder.as_mut() {
+                        rec.log_track(&meta);
+                    }
+                }
+            }
+        }
+        next
+    }
+
+    pub fn dj_deck_seek(&self, deck_idx: usize, sec: f64) {
+        if deck_idx >= 2 {
+            return;
+        }
+        let mut st = self.state.lock();
+        if let Some(track) = &st.decks[deck_idx].track {
+            let max_f = track.total_frames.saturating_sub(1) as f64;
+            st.decks[deck_idx].frame_pos = (sec.max(0.0) * (track.sample_rate as f64)).min(max_f);
+        }
+    }
+
+    pub fn dj_deck_cue(&self, deck_idx: usize, pressed: bool) {
+        if deck_idx >= 2 {
+            return;
+        }
+        let mut st = self.state.lock();
+        let Some(track) = st.decks[deck_idx].track.clone() else {
+            return;
+        };
+        let sr = track.sample_rate as f64;
+        let max_f = track.total_frames.saturating_sub(1) as f64;
+
+        if pressed {
+            if st.decks[deck_idx].playing {
+                // Pioneer CDJ/DDJ behavior: pressing Cue while playing jumps back to Cue & pauses
+                let cue_sec = st.decks[deck_idx].manual.cue_sec;
+                st.decks[deck_idx].playing = false;
+                st.decks[deck_idx].manual.cue_previewing = false;
+                st.decks[deck_idx].frame_pos = (cue_sec * sr).min(max_f);
+            } else {
+                let pos = st.decks[deck_idx].position_sec();
+                let cue_sec = st.decks[deck_idx].manual.cue_sec;
+                if (pos - cue_sec).abs() > 0.12 {
+                    // Paused away from Cue: set new Cue point right here!
+                    st.decks[deck_idx].manual.cue_sec = pos;
+                } else {
+                    // Paused ON Cue: audition while button is held!
+                    st.decks[deck_idx].frame_pos = (cue_sec * sr).min(max_f);
+                    st.decks[deck_idx].playing = true;
+                    st.decks[deck_idx].manual.cue_previewing = true;
+                }
+            }
+        } else if st.decks[deck_idx].manual.cue_previewing {
+            // Releasing Cue stops audition & snaps cleanly back to Cue point
+            let cue_sec = st.decks[deck_idx].manual.cue_sec;
+            st.decks[deck_idx].playing = false;
+            st.decks[deck_idx].manual.cue_previewing = false;
+            st.decks[deck_idx].frame_pos = (cue_sec * sr).min(max_f);
+        }
+    }
+
+    pub fn dj_deck_set_cue_point(&self, deck_idx: usize, sec: f64) {
+        if deck_idx >= 2 {
+            return;
+        }
+        let mut st = self.state.lock();
+        let dur = st.decks[deck_idx].duration_sec();
+        st.decks[deck_idx].manual.cue_sec = sec.clamp(0.0, dur.max(0.0));
+    }
+
+    pub fn dj_deck_set_rate(&self, deck_idx: usize, rate: f64) {
+        if deck_idx >= 2 {
+            return;
+        }
+        let mut st = self.state.lock();
+        let clamped = rate.clamp(0.84, 1.16);
+        st.decks[deck_idx].rate = clamped;
+        st.decks[deck_idx].target_rate = clamped;
+        st.decks[deck_idx].recovery_rate_per_sec = 0.0;
+        st.decks[deck_idx].manual.sync_locked = false;
+    }
+
+    pub fn dj_deck_nudge(&self, deck_idx: usize, delta_rate: f64) {
+        if deck_idx >= 2 {
+            return;
+        }
+        let mut st = self.state.lock();
+        st.decks[deck_idx].manual.nudge_rate_offset = delta_rate.clamp(-0.08, 0.08);
+        st.decks[deck_idx].manual.nudge_hold_sec = 0.14;
+    }
+
+    pub fn dj_deck_jog_touch(&self, deck_idx: usize, touched: bool) {
+        if deck_idx >= 2 {
+            return;
+        }
+        let mut st = self.state.lock();
+        st.decks[deck_idx].manual.jog_touch = touched;
+    }
+
+    pub fn dj_deck_jog_delta(&self, deck_idx: usize, ticks: i32) {
+        if deck_idx >= 2 || ticks == 0 {
+            return;
+        }
+        let mut st = self.state.lock();
+        let Some(track) = st.decks[deck_idx].track.clone() else {
+            return;
+        };
+        let scrub = !st.decks[deck_idx].playing || st.decks[deck_idx].manual.jog_touch;
+        if scrub {
+            let delta_sec = (ticks as f64) * 0.018;
+            let delta_frames = delta_sec * (track.sample_rate as f64);
+            let max_f = track.total_frames.saturating_sub(1) as f64;
+            st.decks[deck_idx].frame_pos = (st.decks[deck_idx].frame_pos + delta_frames).clamp(0.0, max_f);
+        } else {
+            // Outer jog pitch-bend while playing
+            st.decks[deck_idx].manual.nudge_rate_offset =
+                ((ticks as f64) * 0.0045).clamp(-0.06, 0.06);
+            st.decks[deck_idx].manual.nudge_hold_sec = 0.12;
+        }
+    }
+
+    pub fn dj_deck_beat_sync(&self, deck_idx: usize) -> bool {
+        if deck_idx >= 2 {
+            return false;
+        }
+        let mut st = self.state.lock();
+        let other = 1 - deck_idx;
+        let enabling = !st.decks[deck_idx].manual.sync_locked;
+        if !enabling {
+            st.decks[deck_idx].manual.sync_locked = false;
+            return false;
+        }
+
+        let (Some(meta_me), Some(meta_other)) =
+            (st.decks[deck_idx].meta.clone(), st.decks[other].meta.clone())
+        else {
+            st.decks[deck_idx].manual.sync_locked = false;
+            return false;
+        };
+        let grid_me = CleanBeatgrid::from_meta(&meta_me);
+        let grid_other = CleanBeatgrid::from_meta(&meta_other);
+        let (Some(bpm_me), Some(bpm_other)) = (grid_me.bpm, grid_other.bpm) else {
+            st.decks[deck_idx].manual.sync_locked = false;
+            return false;
+        };
+
+        let target_bpm = bpm_other * st.decks[other].rate;
+        let mut ratio = target_bpm / bpm_me;
+        if ratio > 1.8 && ratio < 2.2 {
+            ratio /= 2.0;
+        } else if ratio > 0.45 && ratio < 0.56 {
+            ratio *= 2.0;
+        }
+        let clamped_rate = ratio.clamp(0.84, 1.16);
+        st.decks[deck_idx].rate = clamped_rate;
+        st.decks[deck_idx].target_rate = clamped_rate;
+        st.decks[deck_idx].recovery_rate_per_sec = 0.0;
+        st.decks[deck_idx].manual.sync_locked = true;
+        // Ensure only the synced deck tracks the master deck to prevent mutual oscillation
+        st.decks[other].manual.sync_locked = false;
+
+        // Instant phase-snap to the other deck's beatgrid!
+        if let Some(track_me) = st.decks[deck_idx].track.clone() {
+            let pos_other = st.decks[other].position_sec();
+            let pos_me = st.decks[deck_idx].position_sec();
+            let err_beats = CleanBeatgrid::phase_error_beats(&grid_other, pos_other, &grid_me, pos_me);
+            let beat_sec_me = 60.0 / bpm_me;
+            let snapped_sec = (pos_me + err_beats * beat_sec_me)
+                .clamp(0.0, (track_me.duration_sec - 0.1).max(0.0));
+            st.decks[deck_idx].frame_pos = snapped_sec * (track_me.sample_rate as f64);
+        }
+        true
+    }
+
+    pub fn dj_deck_set_eq(&self, deck_idx: usize, band: &str, db: f64) {
+        if deck_idx >= 2 {
+            return;
+        }
+        let mut st = self.state.lock();
+        st.takeover_transition_if_active();
+        let clamped = db.clamp(-26.0, 6.0);
+        match band {
+            "low" => st.decks[deck_idx].manual.eq_low_db = clamped,
+            "mid" => st.decks[deck_idx].manual.eq_mid_db = clamped,
+            "high" => st.decks[deck_idx].manual.eq_high_db = clamped,
+            _ => return,
+        }
+        st.apply_manual_strip_dsp(deck_idx);
+    }
+
+    pub fn dj_deck_set_eq_kill(&self, deck_idx: usize, band: &str, killed: bool) {
+        if deck_idx >= 2 {
+            return;
+        }
+        let mut st = self.state.lock();
+        st.takeover_transition_if_active();
+        match band {
+            "low" => st.decks[deck_idx].manual.kill_low = killed,
+            "mid" => st.decks[deck_idx].manual.kill_mid = killed,
+            "high" => st.decks[deck_idx].manual.kill_high = killed,
+            _ => return,
+        }
+        st.apply_manual_strip_dsp(deck_idx);
+    }
+
+    pub fn dj_deck_set_filter(&self, deck_idx: usize, val: f64) {
+        if deck_idx >= 2 {
+            return;
+        }
+        let mut st = self.state.lock();
+        st.takeover_transition_if_active();
+        st.decks[deck_idx].manual.filter_val = val.clamp(-1.0, 1.0);
+        st.apply_manual_strip_dsp(deck_idx);
+    }
+
+    pub fn dj_deck_set_trim(&self, deck_idx: usize, db: f64) {
+        if deck_idx >= 2 {
+            return;
+        }
+        let mut st = self.state.lock();
+        st.takeover_transition_if_active();
+        st.decks[deck_idx].manual.trim_db = db.clamp(-18.0, 12.0);
+        st.apply_manual_strip_dsp(deck_idx);
+    }
+
+    pub fn dj_deck_set_fader(&self, deck_idx: usize, val: f64) {
+        if deck_idx >= 2 {
+            return;
+        }
+        let mut st = self.state.lock();
+        st.takeover_transition_if_active();
+        st.dj_manual_mode = true;
+        st.decks[deck_idx].manual.fader = val.clamp(0.0, 1.0);
+    }
+
+    pub fn dj_set_crossfader(&self, val: f64) {
+        let mut st = self.state.lock();
+        st.takeover_transition_if_active();
+        st.dj_manual_mode = true;
+        st.crossfader = val.clamp(-1.0, 1.0);
+    }
+
+    pub fn dj_deck_set_pfl(&self, deck_idx: usize, enabled: bool) {
+        if deck_idx >= 2 {
+            return;
+        }
+        self.state.lock().decks[deck_idx].manual.pfl = enabled;
+    }
+
+    pub fn dj_deck_toggle_pfl(&self, deck_idx: usize) -> bool {
+        if deck_idx >= 2 {
+            return false;
+        }
+        let mut st = self.state.lock();
+        let next = !st.decks[deck_idx].manual.pfl;
+        st.decks[deck_idx].manual.pfl = next;
+        next
+    }
+
+    pub fn dj_set_cue_mix(&self, cue_mix: f64, cue_volume: f64) {
+        let mut st = self.state.lock();
+        st.settings.cue_mix = cue_mix.clamp(0.0, 1.0);
+        st.settings.cue_volume = cue_volume.clamp(0.0, 1.0);
+    }
+
+    pub fn dj_set_master_volume(&self, volume: f64) {
+        let mut st = self.state.lock();
+        st.settings.volume = volume.clamp(0.0, 1.0);
+    }
+
+    pub fn dj_trigger_auto_transition(&self, from_deck: usize) -> Result<(), String> {
+        if from_deck >= 2 {
+            return Err("Ongeldig deck".to_string());
+        }
+        let mut st = self.state.lock();
+        let to_deck = 1 - from_deck;
+        if st.decks[from_deck].track.is_none() || st.decks[to_deck].track.is_none() {
+            return Err("Laad eerst een track op zowel Deck A als Deck B.".to_string());
+        }
+        if st.transition.is_some() {
+            return Ok(());
+        }
+        st.active_idx = from_deck;
+        st.standby_ready = true;
+        st.standby_meta_ready = true;
+        if !st.decks[from_deck].playing {
+            st.decks[from_deck].playing = true;
+        }
+        st.decks[from_deck].strip.xfade_gain = 1.0;
+        let beats = st.settings.automix_beats.clamp(16, 64) as f64;
+        let bpm = st.decks[from_deck]
+            .meta
+            .as_ref()
+            .and_then(|m| m.bpm)
+            .unwrap_or(134.0)
+            * st.decks[from_deck].rate;
+        let planned = (beats * (60.0 / bpm.max(60.0))).clamp(6.0, 32.0);
+        st.start_transition_now("automix", planned);
+        Ok(())
     }
 
     pub fn snapshot(&self) -> EngineStateSnapshot {
@@ -1986,6 +2846,7 @@ impl NativeAudioEngine {
         let bit_perfect_active = out.exclusive_active
             && (st.settings.dsp_bypass || st.settings.mode == "direct")
             && st.transition.is_none()
+            && !st.dj_manual_mode
             && active.track.is_some()
             && out.sample_rate == src_sr
             && (active.rate - 1.0).abs() < 1e-6;
@@ -2038,6 +2899,69 @@ impl NativeAudioEngine {
             None => (false, 0.0, 0),
         };
 
+        let make_deck_snap = |idx: usize| -> DeckSnapshot {
+            let d = &st.decks[idx];
+            let pos = d.position_sec();
+            let grid = d.meta.as_ref().map(CleanBeatgrid::from_meta);
+            let base_bpm = grid.as_ref().and_then(|g| g.bpm);
+            let effective_bpm = base_bpm.map(|b| b * d.rate);
+            let (beat_phase, bar_phase) = grid
+                .as_ref()
+                .map(|g| g.phase_at(pos))
+                .unwrap_or((0.0, 0.0));
+            DeckSnapshot {
+                deck_index: idx,
+                loaded: d.track.is_some(),
+                loading: d.manual.loading || (st.loading && idx == st.active_idx),
+                playing: d.playing,
+                position_sec: pos,
+                duration_sec: d.duration_sec(),
+                cue_sec: d.manual.cue_sec,
+                rate: d.rate,
+                base_bpm,
+                effective_bpm,
+                beat_phase: beat_phase as f32,
+                bar_phase: bar_phase as f32,
+                sync_locked: d.manual.sync_locked,
+                fader: d.manual.fader as f32,
+                trim_db: d.manual.trim_db as f32,
+                effective_gain: d.strip.xfade_gain.clamp(0.0, 1.0) as f32,
+                eq_low_db: d.manual.eq_low_db as f32,
+                eq_mid_db: d.manual.eq_mid_db as f32,
+                eq_high_db: d.manual.eq_high_db as f32,
+                kill_low: d.manual.kill_low,
+                kill_mid: d.manual.kill_mid,
+                kill_high: d.manual.kill_high,
+                filter_val: d.manual.filter_val as f32,
+                pfl: d.manual.pfl,
+                peak_l_db: linear_to_db(d.manual.peak_l),
+                peak_r_db: linear_to_db(d.manual.peak_r),
+                file_path: d.meta.as_ref().map(|m| m.file_path.clone()).unwrap_or_default(),
+                label: d.meta.as_ref().map(|m| m.label.clone()).unwrap_or_default(),
+                camelot_key: d.meta.as_ref().and_then(|m| m.camelot_key.clone()),
+                queue_index: d.meta.as_ref().map(|m| m.queue_index).unwrap_or(-1),
+            }
+        };
+
+        let cue_output_label = if !out.cue_active {
+            "Geen Cue-uitgang".to_string()
+        } else if let Some(ref cname) = out.cue_device_name {
+            cname.clone()
+        } else {
+            out.format_label.clone()
+        };
+
+        let mixer = MixerSnapshot {
+            dj_manual_mode: st.dj_manual_mode,
+            crossfader: st.crossfader as f32,
+            crossfader_curve: st.settings.crossfader_curve.clone(),
+            cue_mix: st.settings.cue_mix as f32,
+            cue_volume: st.settings.cue_volume as f32,
+            cue_output_active: out.cue_active,
+            cue_output_label,
+            routing_mode: out.routing_mode,
+        };
+
         EngineStateSnapshot {
             playing: active.playing,
             loading: st.loading,
@@ -2056,9 +2980,13 @@ impl NativeAudioEngine {
             recording_tracks,
             peak_l_db: linear_to_db(st.peak_l),
             peak_r_db: linear_to_db(st.peak_r),
+            cue_peak_l_db: linear_to_db(st.cue_peak_l),
+            cue_peak_r_db: linear_to_db(st.cue_peak_r),
             limiter_gr_db: st.dsp.limiter.last_gr_db,
             bit_perfect_active,
             output: out,
+            decks: [make_deck_snap(0), make_deck_snap(1)],
+            mixer,
             last_error: st.last_error.clone(),
         }
     }
@@ -2157,7 +3085,7 @@ mod tests {
         let grid_b = CleanBeatgrid::from_meta(&meta_b);
 
         // Simulate 10 seconds of real-time WASAPI blocks (512 frames @ 48 kHz)
-        let mut out_buf = vec![(0.0, 0.0); 512];
+        let mut out_buf = vec![DualBusFrame::default(); 512];
         for _ in 0..900 {
             st.render_audio(48_000, &mut out_buf);
             if st.transition.is_some() {
@@ -2207,7 +3135,7 @@ mod tests {
         let swap_sec = st.transition.as_ref().expect("active transition").swap_sec;
 
         // Advance to ~85% of pre-swap phase: Track A MUST still be at full 1.00, Track B Mids/Highs already >= 0.90!
-        let mut out_buf = vec![(0.0, 0.0); 512];
+        let mut out_buf = vec![DualBusFrame::default(); 512];
         let pre_blocks = ((swap_sec * 0.85) * 48_000.0 / 512.0) as usize;
         for _ in 0..pre_blocks {
             st.render_audio(48_000, &mut out_buf);
@@ -2237,6 +3165,105 @@ mod tests {
             st.decks[0].strip.xfade_gain < 0.95,
             "Track A did not fade out after Bass-Drop! gain={}",
             st.decks[0].strip.xfade_gain
+        );
+    }
+
+    #[test]
+    fn pfl_cue_routes_pre_fader_without_leaking_to_master() {
+        let mut st = SharedState::new(48_000);
+        st.dj_manual_mode = true;
+        st.settings.replay_gain = "off".to_string();
+        st.settings.volume = 1.0;
+        st.settings.cue_mix = 0.0; // 100% PFL
+        st.settings.cue_volume = 1.0;
+        st.refresh_dsp();
+
+        let sr = 48_000u32;
+        let frames = 4096usize;
+        let mut tone = vec![0.0_f32; frames * 2];
+        for i in 0..frames {
+            let s = (2.0 * std::f64::consts::PI * 440.0 * (i as f64) / (sr as f64)).sin() as f32 * 0.5;
+            tone[i * 2] = s;
+            tone[i * 2 + 1] = s;
+        }
+        let track = Arc::new(DecodedTrack {
+            samples: tone,
+            sample_rate: sr,
+            bit_depth: 16,
+            total_frames: frames,
+            duration_sec: frames as f64 / sr as f64,
+        });
+
+        st.decks[1].track = Some(track);
+        st.decks[1].playing = true;
+        st.decks[1].manual.fader = 0.0; // Fader completely down -> silent on Master!
+        st.decks[1].manual.smoothed_gain = 0.0;
+        st.decks[1].manual.pfl = true; // PFL enabled -> audible on Headphone Cue!
+
+        let mut out_buf = vec![DualBusFrame::default(); 512];
+        st.render_audio(48_000, &mut out_buf);
+
+        let master_peak = out_buf
+            .iter()
+            .map(|f| f.master_l.abs().max(f.master_r.abs()))
+            .fold(0.0_f64, f64::max);
+        let cue_peak = out_buf
+            .iter()
+            .map(|f| f.cue_l.abs().max(f.cue_r.abs()))
+            .fold(0.0_f64, f64::max);
+
+        assert!(master_peak < 1e-6, "PFL leaked to Master! master_peak={master_peak}");
+        assert!(cue_peak > 0.35, "PFL audio missing from Cue bus! cue_peak={cue_peak}");
+    }
+
+    #[test]
+    fn cue_mix_blends_pfl_and_pre_volume_master() {
+        let mut st = SharedState::new(48_000);
+        st.dj_manual_mode = true;
+        st.settings.replay_gain = "off".to_string();
+        st.settings.volume = 0.0; // Speakers turned all the way down!
+        st.settings.cue_mix = 1.0; // 100% Master in headphones
+        st.settings.cue_volume = 1.0;
+        st.refresh_dsp();
+
+        let sr = 48_000u32;
+        let frames = 4096usize;
+        let mut tone = vec![0.0_f32; frames * 2];
+        for i in 0..frames {
+            let s = (2.0 * std::f64::consts::PI * 1000.0 * (i as f64) / (sr as f64)).sin() as f32 * 0.5;
+            tone[i * 2] = s;
+            tone[i * 2 + 1] = s;
+        }
+        let track = Arc::new(DecodedTrack {
+            samples: tone,
+            sample_rate: sr,
+            bit_depth: 16,
+            total_frames: frames,
+            duration_sec: frames as f64 / sr as f64,
+        });
+
+        st.decks[0].track = Some(track);
+        st.decks[0].playing = true;
+        st.decks[0].manual.fader = 1.0;
+        st.decks[0].manual.smoothed_gain = 1.0;
+        st.decks[0].manual.pfl = false;
+
+        let mut out_buf = vec![DualBusFrame::default(); 512];
+        st.render_audio(48_000, &mut out_buf);
+
+        let master_peak = out_buf
+            .iter()
+            .map(|f| f.master_l.abs().max(f.master_r.abs()))
+            .fold(0.0_f64, f64::max);
+        let cue_peak = out_buf
+            .iter()
+            .map(|f| f.cue_l.abs().max(f.cue_r.abs()))
+            .fold(0.0_f64, f64::max);
+
+        assert!(master_peak < 1e-6, "Master volume 0 should mute speakers");
+        assert!(
+            cue_peak > 0.35,
+            "Headphone Master monitor should stay audible pre-master-volume! cue_peak={cue_peak}"
         );
     }
 }

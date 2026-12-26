@@ -50,6 +50,10 @@
     activeSmartCrateId: null,
     setArc: localStorage.getItem(LS_SET_ARC) || "auto",
     devices: [],
+    midiDevices: [],
+    midiStatus: null,
+    midiProfiles: [],
+    midiBrowseIdx: 0,
     audioSettings: null,
     engineSnap: null,
     queue: [],
@@ -191,6 +195,74 @@
     } catch (err) {
       console.warn("list_audio_devices failed:", err);
     }
+  }
+
+  async function refreshMidiState() {
+    if (!invoke) return;
+    try {
+      const [devs, status, profiles] = await Promise.all([
+        invoke("list_midi_devices").catch(() => []),
+        invoke("get_midi_status").catch(() => null),
+        invoke("list_midi_profiles").catch(() => []),
+      ]);
+      appState.midiDevices = Array.isArray(devs) ? devs : [];
+      appState.midiStatus = status;
+      appState.midiProfiles = Array.isArray(profiles) ? profiles : [];
+      if (window.DeckarrDJ && status) window.DeckarrDJ.setMidiStatus(status);
+    } catch (_) {}
+  }
+
+  async function loadTrackIntoDeck(deckIdx, rawTrack) {
+    if (!rawTrack || !rawTrack.file_path || !invoke) return;
+    const track = rawTrack.label ? rawTrack : mapLooseToQueueItem(rawTrack);
+    if (window.DeckarrDJ && !window.DeckarrDJ.isOpen()) {
+      window.DeckarrDJ.setOpen(true);
+    }
+    const streamUrl = serverAbsUrl(`/api/audio/preview?path=${encodeURIComponent(track.file_path)}`);
+    const meta = buildTrackMeta(track, -1);
+
+    if (window.DeckarrDJ) {
+      window.DeckarrDJ.setDeckAnalysis(deckIdx, track, {
+        peaks: makePlaceholderWave(480),
+        segments: [],
+        downbeats: track.downbeats || [],
+        mix_in_sec: track.mix_in_sec ?? null,
+        mix_out_sec: track.mix_out_sec ?? null,
+        bpm: track.bpm ?? null,
+        camelot_key: track.camelot_key || "",
+        is_mixed_album: Boolean(track.is_mixed_album),
+      });
+    }
+
+    try {
+      await invoke("dj_load_deck", { deckIdx, url: streamUrl, meta });
+      toast(`Deck ${deckIdx === 0 ? "A" : "B"} geladen: ${track.label || track.title}`, "success");
+    } catch (err) {
+      toast(`Kon Deck ${deckIdx === 0 ? "A" : "B"} niet laden: ${err}`, "error");
+      return;
+    }
+
+    api(`/api/audio/analyze?path=${encodeURIComponent(track.file_path)}`)
+      .then((data) => {
+        if (!data) return;
+        Object.assign(track, {
+          bpm: data.bpm ?? track.bpm,
+          camelot_key: data.camelot_key || track.camelot_key,
+          musical_key: data.musical_key || track.musical_key,
+          energy_score: data.energy_score ?? track.energy_score ?? null,
+          loudness_lufs: data.loudness_lufs ?? track.loudness_lufs,
+          replaygain_db: data.replaygain_db ?? track.replaygain_db,
+          true_peak_db: data.true_peak_db ?? track.true_peak_db,
+          beat_offset_sec: data.beat_offset_sec ?? track.beat_offset_sec,
+          mix_in_sec: data.mix_in_sec ?? track.mix_in_sec,
+          mix_out_sec: data.mix_out_sec ?? track.mix_out_sec,
+          downbeats: Array.isArray(data.downbeats) ? data.downbeats : [],
+          segments: Array.isArray(data.segments) ? data.segments : [],
+        });
+        if (window.DeckarrDJ) window.DeckarrDJ.setDeckAnalysis(deckIdx, track, data);
+        invoke("dj_update_deck_meta", { deckIdx, meta: buildTrackMeta(track, -1) }).catch(() => {});
+      })
+      .catch(() => {});
   }
 
   // === Server Connection & Library Loading ===
@@ -395,6 +467,10 @@
       });
       if (invoke) {
         await invoke("update_active_meta", { meta: buildTrackMeta(track, idx) });
+      }
+      if (window.DeckarrDJ) {
+        const activeDeck = appState.engineSnap?.active_deck ?? 0;
+        window.DeckarrDJ.setDeckAnalysis(activeDeck, track, appState.activeAnalysis);
       }
       updatePlayerHeaderUI(track);
       drawWaveform();
@@ -1358,6 +1434,7 @@
 
     drawWaveform();
     updateDesktopDualDeckUI(snap);
+    if (window.DeckarrDJ) window.DeckarrDJ.onSnapshot(snap);
   }
 
   // === Views ===
@@ -1613,7 +1690,7 @@
             const q = await inspectAndBuildQueue(rid);
             target.innerHTML = `
               <table class="track-table">
-                <thead><tr><th style="width:42px;">#</th><th>Track</th><th>BPM / Key</th><th>Formaat</th><th style="width:52px;"></th></tr></thead>
+                <thead><tr><th style="width:42px;">#</th><th>Track</th><th>BPM / Key</th><th>Formaat</th><th style="width:108px;">Decks / Radio</th></tr></thead>
                 <tbody>
                   ${q
                     .map(
@@ -1623,7 +1700,11 @@
                       <td><strong>${esc(t.artist)}</strong> — ${esc(t.title)}</td>
                       <td>${t.bpm ? `<span class="badge accent">${Math.round(t.bpm)}</span>` : ""} ${t.camelot_key ? `<span class="badge purple">${esc(t.camelot_key)}</span>` : ""}</td>
                       <td class="muted">${esc(t.format)}</td>
-                      <td>${!t.is_mixed_album ? `<button class="q-mini-btn" data-radio-q="${i}" title="Start DJ Radio vanaf deze track">&#128251;</button>` : ""}</td>
+                      <td style="white-space:nowrap;">
+                        <button class="deck-load-btn load-a" data-alb-deck-a="${i}" title="Laad in Deck A">A</button>
+                        <button class="deck-load-btn load-b" data-alb-deck-b="${i}" title="Laad in Deck B">B</button>
+                        ${!t.is_mixed_album ? `<button class="q-mini-btn" data-radio-q="${i}" title="Start DJ Radio vanaf deze track">&#128251;</button>` : ""}
+                      </td>
                     </tr>
                   `
                     )
@@ -1633,8 +1714,22 @@
             `;
             target.querySelectorAll("tr[data-q-idx]").forEach((tr) => {
               tr.onclick = (e) => {
-                if (e.target.closest("[data-radio-q]")) return;
+                if (e.target.closest("[data-radio-q], [data-alb-deck-a], [data-alb-deck-b]")) return;
                 playQueue(q, parseInt(tr.dataset.qIdx, 10));
+              };
+            });
+            target.querySelectorAll("[data-alb-deck-a]").forEach((btn) => {
+              btn.onclick = (e) => {
+                e.stopPropagation();
+                const i = parseInt(btn.dataset.albDeckA, 10);
+                if (q[i]) loadTrackIntoDeck(0, q[i]);
+              };
+            });
+            target.querySelectorAll("[data-alb-deck-b]").forEach((btn) => {
+              btn.onclick = (e) => {
+                e.stopPropagation();
+                const i = parseInt(btn.dataset.albDeckB, 10);
+                if (q[i]) loadTrackIntoDeck(1, q[i]);
               };
             });
             target.querySelectorAll("[data-radio-q]").forEach((btn) => {
@@ -1852,7 +1947,7 @@
               <th style="width:76px;">Key</th>
               <th style="width:74px;">Energy</th>
               <th style="width:86px;">Formaat</th>
-              <th style="width:52px;">Radio</th>
+              <th style="width:112px;">Decks / Radio</th>
             </tr>
           </thead>
           <tbody>
@@ -1867,7 +1962,11 @@
                     <td>${t.camelot_key ? `<span class="badge purple">${esc(t.camelot_key)}</span>` : `<span class="muted">—</span>`}</td>
                     <td>${t.energy_score ? renderEnergyBadge(t.energy_score) : `<span class="muted">—</span>`}</td>
                     <td class="muted">${esc(t.format || "")}</td>
-                    <td><button class="q-mini-btn" data-loose-radio="${i}" title="Start Harmonische DJ Radio vanaf deze track">&#128251;</button></td>
+                    <td style="white-space:nowrap;">
+                      <button class="deck-load-btn load-a" data-loose-deck-a="${i}" title="Laad in Deck A">A</button>
+                      <button class="deck-load-btn load-b" data-loose-deck-b="${i}" title="Laad in Deck B">B</button>
+                      <button class="q-mini-btn" data-loose-radio="${i}" title="Start Harmonische DJ Radio vanaf deze track">&#128251;</button>
+                    </td>
                   </tr>
                 `;
               })
@@ -1885,7 +1984,7 @@
     });
     container.querySelectorAll("tr[data-l-idx]").forEach((tr) => {
       tr.onclick = (e) => {
-        if (e.target.closest("[data-loose-radio]")) return;
+        if (e.target.closest("[data-loose-radio], [data-loose-deck-a], [data-loose-deck-b]")) return;
         const idx = parseInt(tr.dataset.lIdx, 10);
         const s = appState.audioSettings;
         if (s && s.mode === "automix" && s.auto_dj) {
@@ -1893,6 +1992,20 @@
         } else {
           playQueue(visible.map(mapLooseToQueueItem), idx);
         }
+      };
+    });
+    container.querySelectorAll("[data-loose-deck-a]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.dataset.looseDeckA, 10);
+        if (visible[idx]) loadTrackIntoDeck(0, mapLooseToQueueItem(visible[idx]));
+      };
+    });
+    container.querySelectorAll("[data-loose-deck-b]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.dataset.looseDeckB, 10);
+        if (visible[idx]) loadTrackIntoDeck(1, mapLooseToQueueItem(visible[idx]));
       };
     });
     container.querySelectorAll("[data-loose-radio]").forEach((btn) => {
@@ -2065,6 +2178,8 @@
                 </div>
               </div>
               <div class="q-item-actions">
+                <button class="deck-load-btn load-a" data-sug-deck-a="${sIdx}" title="Laad direct in Deck A">A</button>
+                <button class="deck-load-btn load-b" data-sug-deck-b="${sIdx}" title="Laad direct in Deck B">B</button>
                 <button class="q-mini-btn primary" data-sug-next="${sIdx}" title="Zet direct als volgende track (Deck B)">+ Volgende</button>
                 <button class="q-mini-btn" data-sug-end="${sIdx}" title="Voeg toe aan einde wachtrij">+ Einde</button>
                 <button class="q-mini-btn" data-sug-mix="${sIdx}" title="Zet als volgende en start direct DJ mix">&#127899;</button>
@@ -2195,6 +2310,18 @@
       }
     };
 
+    container.querySelectorAll("[data-sug-deck-a]").forEach((btn) => {
+      btn.onclick = () => {
+        const s = appState.djSuggestions[parseInt(btn.dataset.sugDeckA, 10)];
+        if (s) loadTrackIntoDeck(0, mapLooseToQueueItem(s));
+      };
+    });
+    container.querySelectorAll("[data-sug-deck-b]").forEach((btn) => {
+      btn.onclick = () => {
+        const s = appState.djSuggestions[parseInt(btn.dataset.sugDeckB, 10)];
+        if (s) loadTrackIntoDeck(1, mapLooseToQueueItem(s));
+      };
+    });
     container.querySelectorAll("[data-sug-next]").forEach((btn) => {
       btn.onclick = () => insertSug(parseInt(btn.dataset.sugNext, 10), "next");
     });
@@ -2217,26 +2344,80 @@
     }
   }
 
+  const MIDI_LEARN_ACTIONS = [
+    { id: "deck_a_play", label: "Deck A Play/Pause" },
+    { id: "deck_a_cue", label: "Deck A Cue" },
+    { id: "deck_a_sync", label: "Deck A Sync" },
+    { id: "deck_a_pfl", label: "Deck A Headphone Cue" },
+    { id: "deck_a_fader", label: "Deck A Fader" },
+    { id: "deck_a_eq_high", label: "Deck A EQ High" },
+    { id: "deck_a_eq_mid", label: "Deck A EQ Mid" },
+    { id: "deck_a_eq_low", label: "Deck A EQ Low" },
+    { id: "deck_a_filter", label: "Deck A Color Filter" },
+    { id: "deck_a_tempo", label: "Deck A Tempo" },
+    { id: "deck_b_play", label: "Deck B Play/Pause" },
+    { id: "deck_b_cue", label: "Deck B Cue" },
+    { id: "deck_b_sync", label: "Deck B Sync" },
+    { id: "deck_b_pfl", label: "Deck B Headphone Cue" },
+    { id: "deck_b_fader", label: "Deck B Fader" },
+    { id: "deck_b_eq_high", label: "Deck B EQ High" },
+    { id: "deck_b_eq_mid", label: "Deck B EQ Mid" },
+    { id: "deck_b_eq_low", label: "Deck B EQ Low" },
+    { id: "deck_b_filter", label: "Deck B Color Filter" },
+    { id: "deck_b_tempo", label: "Deck B Tempo" },
+    { id: "crossfader", label: "Crossfader" },
+    { id: "cue_mix", label: "Headphone Cue Mix" },
+    { id: "cue_volume", label: "Headphone Cue Vol" },
+    { id: "master_volume", label: "Master Volume" },
+    { id: "deck_a_load", label: "Load -> Deck A" },
+    { id: "deck_b_load", label: "Load -> Deck B" },
+  ];
+
   async function renderAudioSettingsView(titleEl, subEl, actionsEl, container) {
-    titleEl.textContent = "Audio / DAC & Native DSP Engine";
-    subEl.textContent = "Directe Windows WASAPI Shared/Exclusive uitgang, 64-bit DSP, 5 ms Lookahead True-Peak Limiter & Sample-Accurate DJ Automix.";
-    actionsEl.innerHTML = `<button class="btn" id="btn-refresh-dev">&#8635; Apparaten verversen</button>`;
-    await refreshDevices();
+    titleEl.textContent = "Audio / DAC, Headphone Cue & USB-MIDI";
+    subEl.textContent = "Windows WASAPI Master + 4-Kanaals / Dual-Device Headphone Cue (PFL), Pioneer DDJ-FLX4 MIDI & 64-bit DSP.";
+    actionsEl.innerHTML = `<button class="btn" id="btn-refresh-dev">&#8635; Audio &amp; MIDI verversen</button>`;
+    await Promise.all([refreshDevices(), refreshMidiState()]);
 
     const s = appState.audioSettings || {};
     const out = appState.engineSnap?.output;
+    const ms = appState.midiStatus || {};
+    const activeProf = appState.midiProfiles.find((p) => p.id === ms.active_profile_id) || appState.midiProfiles[0] || { bindings: [] };
+    const routingMode = s.routing_mode || "stereo_only";
 
     container.innerHTML = `
       <div class="settings-grid">
         <div class="panel">
-          <h2>&#128266; Windows WASAPI &amp; DAC Output</h2>
+          <h2>&#128266; Windows WASAPI &amp; Headphone Cue (PFL)</h2>
           <div class="field">
-            <label>Audio-uitgangsapparaat</label>
+            <label>Master Audio-uitgangsapparaat</label>
             <select class="input" id="sel-device" style="width:100%;">
               <option value="">Windows Standaardapparaat</option>
               ${appState.devices
                 .map(
-                  (d) => `<option value="${esc(d.id)}" ${d.id === s.device_id ? "selected" : ""}>${esc(d.name)}${d.is_default ? " (Standaard)" : ""}</option>`
+                  (d) => `<option value="${esc(d.id)}" ${d.id === s.device_id ? "selected" : ""}>${esc(d.name)}${d.supports_4ch ? " [4ch]" : ""}${d.is_default ? " (Standaard)" : ""}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+
+          <div class="field">
+            <label>&#127911; Headphone Cue (PFL) Audio Routing</label>
+            <select class="input" id="sel-routing-mode" style="width:100%;">
+              <option value="stereo_only" ${routingMode === "stereo_only" ? "selected" : ""}>Stereo Only (Alleen Master, 100% Bit-Perfect)</option>
+              <option value="quad4ch" ${routingMode === "quad4ch" ? "selected" : ""}>4-Kanaals DJ Interface / DDJ-FLX4 (Ch 1–2 Master, Ch 3–4 Koptelefoon)</option>
+              <option value="dual_device" ${routingMode === "dual_device" ? "selected" : ""}>2e Windows Audio-apparaat (Master DAC + aparte Koptelefoon DAC)</option>
+              <option value="split_mono" ${routingMode === "split_mono" ? "selected" : ""}>Mono DJ Splitterkabel (Links = Master, Rechts = Koptelefoon Cue)</option>
+            </select>
+          </div>
+
+          <div class="field ${routingMode === "dual_device" ? "" : "hidden"}" id="cue-dev-field">
+            <label>Headphone Cue Apparaat (2e WASAPI uitgang)</label>
+            <select class="input" id="sel-cue-device" style="width:100%;">
+              <option value="">Kies koptelefoon-uitgang...</option>
+              ${appState.devices
+                .map(
+                  (d) => `<option value="${esc(d.id)}" ${d.id === s.cue_device_id ? "selected" : ""}>${esc(d.name)}</option>`
                 )
                 .join("")}
             </select>
@@ -2262,6 +2443,7 @@
             <div class="small muted">Actieve verbinding:</div>
             <div style="font-weight:700;margin-top:3px;">${esc(out?.device_name || "—")}</div>
             <div style="color:var(--accent);font-size:0.82rem;margin-top:2px;">${esc(out?.format_label || "—")}</div>
+            ${out?.cue_active ? `<div style="color:var(--success);font-size:0.78rem;margin-top:3px;">&#127911; Headphone Cue actief: ${esc(out.cue_device_name || out.routing_mode)}</div>` : ""}
             ${out?.warning ? `<div class="warning-banner">${esc(out.warning)}</div>` : ""}
           </div>
         </div>
@@ -2332,6 +2514,68 @@
       </div>
 
       <div class="panel">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <div>
+            <h2 style="margin:0;">&#127929; USB-MIDI DJ Controller &amp; Pioneer DDJ-FLX4</h2>
+            <div class="muted small" style="margin-top:2px;">Native Windows WinMM (sub-ms latency), plug-and-play DDJ-FLX4 14-bit mapping, LED/VU feedback &amp; MIDI Learn.</div>
+          </div>
+          <span class="badge ${ms.connected ? "bp" : ""}">${ms.connected ? `&#9989; ${esc(ms.device_name || "Verbonden")}${ms.output_connected ? " • LEDs" : ""}` : "Geen MIDI verbonden"}</span>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:10px;align-items:end;">
+          <div class="field" style="margin:0;">
+            <label>USB-MIDI Apparaat</label>
+            <select class="input" id="sel-midi-device" style="width:100%;">
+              <option value="">${appState.midiDevices.length ? "Kies MIDI-controller..." : "Geen USB-MIDI apparaten gedetecteerd"}</option>
+              ${appState.midiDevices
+                .filter((d) => d.has_input)
+                .map(
+                  (d) => `<option value="${esc(d.name)}" ${d.name === ms.device_name ? "selected" : ""}>${esc(d.name)}${d.is_ddj_flx4 ? " ★ DDJ-FLX4" : ""}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+          <div class="field" style="margin:0;">
+            <label>Controller Profiel</label>
+            <select class="input" id="sel-midi-profile" style="width:100%;">
+              ${appState.midiProfiles
+                .map((p) => `<option value="${esc(p.id)}" ${p.id === ms.active_profile_id ? "selected" : ""}>${esc(p.name)} (${(p.bindings || []).length})</option>`)
+                .join("")}
+            </select>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-primary" id="btn-midi-connect">Verbind</button>
+            ${ms.connected ? `<button class="btn" id="btn-midi-disconnect">Ontkoppel</button>` : ""}
+          </div>
+        </div>
+
+        ${ms.last_message ? `<div class="muted small" style="margin-top:8px;">Laatste MIDI-signaal: <code>${esc(ms.last_message)}</code></div>` : ""}
+        ${ms.learning_action ? `<div class="warning-banner" style="display:flex;align-items:center;justify-content:space-between;"><span>&#127929; <strong>MIDI Learn actief</strong> voor <strong>${esc(ms.learning_action)}</strong> — draai een knop of druk een toets op je controller...</span><button class="btn btn-sm" id="btn-midi-cancel-learn">Annuleer</button></div>` : ""}
+
+        <details style="margin-top:10px;">
+          <summary style="cursor:pointer;font-weight:600;font-size:0.84rem;color:var(--accent);">&#127899; MIDI Learn &amp; Custom Mapping (${(activeProf.bindings || []).length} koppelingen)</summary>
+          <div class="midi-learn-grid">
+            ${MIDI_LEARN_ACTIONS.map((act) => {
+              const bind = (activeProf.bindings || []).find((b) => b.action === act.id);
+              const isLearning = ms.learning_action === act.id;
+              const bindText = bind
+                ? `${bind.kind.toUpperCase()} Ch${bind.channel + 1} #${bind.control}`
+                : "Niet gekoppeld";
+              return `
+                <div class="midi-learn-item ${isLearning ? "is-learning" : ""}">
+                  <div>
+                    <div style="font-weight:600;">${esc(act.label)}</div>
+                    <div class="midi-bind-tag">${esc(bindText)}</div>
+                  </div>
+                  <button class="q-mini-btn ${isLearning ? "danger" : "primary"}" data-midi-learn="${esc(act.id)}">${isLearning ? "Wacht..." : "Learn"}</button>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </details>
+      </div>
+
+      <div class="panel">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
           <h2 style="margin:0;">&#127898; 64-bit 10-Band EQ + 5 ms Lookahead True-Peak Limiter</h2>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -2359,6 +2603,79 @@
       await syncAudioSettings({ device_id: e.target.value });
       setTimeout(() => renderCurrentView(), 180);
     };
+    document.getElementById("sel-routing-mode").onchange = async (e) => {
+      await syncAudioSettings({ routing_mode: e.target.value });
+      setTimeout(() => renderCurrentView(), 220);
+    };
+    const cueDevSel = document.getElementById("sel-cue-device");
+    if (cueDevSel) {
+      cueDevSel.onchange = async (e) => {
+        await syncAudioSettings({ cue_device_id: e.target.value });
+        setTimeout(() => renderCurrentView(), 220);
+      };
+    }
+    const midiConnectBtn = document.getElementById("btn-midi-connect");
+    if (midiConnectBtn) {
+      midiConnectBtn.onclick = async () => {
+        const name = document.getElementById("sel-midi-device")?.value;
+        if (!name || !invoke) return toast("Kies eerst een USB-MIDI apparaat.", "info");
+        try {
+          const st = await invoke("connect_midi_device", { deviceName: name });
+          appState.midiStatus = st;
+          if (window.DeckarrDJ) window.DeckarrDJ.setMidiStatus(st);
+          toast(`🎹 Verbonden met ${st.device_name || name}`, "success");
+          renderCurrentView();
+        } catch (err) {
+          toast(`MIDI verbinding mislukt: ${err}`, "error");
+        }
+      };
+    }
+    const midiDiscBtn = document.getElementById("btn-midi-disconnect");
+    if (midiDiscBtn) {
+      midiDiscBtn.onclick = async () => {
+        if (!invoke) return;
+        const st = await invoke("disconnect_midi_device");
+        appState.midiStatus = st;
+        if (window.DeckarrDJ) window.DeckarrDJ.setMidiStatus(st);
+        toast("USB-MIDI ontkoppeld.", "info");
+        renderCurrentView();
+      };
+    }
+    const midiProfSel = document.getElementById("sel-midi-profile");
+    if (midiProfSel) {
+      midiProfSel.onchange = async (e) => {
+        if (!invoke) return;
+        try {
+          const st = await invoke("set_active_midi_profile", { profileId: e.target.value });
+          appState.midiStatus = st;
+          if (window.DeckarrDJ) window.DeckarrDJ.setMidiStatus(st);
+          renderCurrentView();
+        } catch (err) {
+          toast(String(err), "error");
+        }
+      };
+    }
+    const cancelLearnBtn = document.getElementById("btn-midi-cancel-learn");
+    if (cancelLearnBtn) {
+      cancelLearnBtn.onclick = async () => {
+        if (!invoke) return;
+        appState.midiStatus = await invoke("cancel_midi_learn");
+        renderCurrentView();
+      };
+    }
+    container.querySelectorAll("[data-midi-learn]").forEach((btn) => {
+      btn.onclick = async () => {
+        if (!invoke) return;
+        const act = btn.dataset.midiLearn;
+        if (appState.midiStatus?.learning_action === act) {
+          appState.midiStatus = await invoke("cancel_midi_learn");
+        } else {
+          appState.midiStatus = await invoke("start_midi_learn", { action: act });
+          toast(`🎹 Beweeg nu een knop/fader op je MIDI-controller voor '${act}'...`, "info");
+        }
+        renderCurrentView();
+      };
+    });
     document.getElementById("chk-exclusive").onchange = async (e) => {
       await syncAudioSettings({ wasapi_exclusive: e.target.checked });
       setTimeout(() => renderCurrentView(), 180);
@@ -2470,6 +2787,28 @@
       if (invoke) await invoke("trigger_mix_now");
       toast("🎛 Sample-accurate DJ overgang gestart!", "info");
     };
+    const djModeBtn = document.getElementById("btn-dj-mode");
+    if (djModeBtn) {
+      djModeBtn.onclick = () => {
+        if (window.DeckarrDJ) window.DeckarrDJ.toggle();
+      };
+    }
+    if (window.DeckarrDJ) {
+      window.DeckarrDJ.init({
+        openAudioSettings: () => switchView("audio"),
+        toast,
+        onCueMixChanged: (cueMix, cueVol) => {
+          if (appState.audioSettings) {
+            appState.audioSettings.cue_mix = cueMix;
+            appState.audioSettings.cue_volume = cueVol;
+            saveAudioSettingsLocal(appState.audioSettings);
+          }
+        },
+        onCrossfaderCurveChanged: (curve) => {
+          syncAudioSettings({ crossfader_curve: curve });
+        },
+      });
+    }
     const recBtn = document.getElementById("btn-rec-mix");
     if (recBtn) {
       recBtn.onclick = async () => {
@@ -2556,6 +2895,9 @@
       if (e.code === "Space") {
         e.preventDefault();
         if (invoke) await invoke("toggle_play_pause");
+      } else if (e.key && e.key.toLowerCase() === "d" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        if (window.DeckarrDJ) window.DeckarrDJ.toggle();
       } else if (e.code === "ArrowRight" && appState.engineSnap?.duration_sec > 0 && invoke) {
         await invoke("seek_active", { sec: Math.min(appState.engineSnap.duration_sec, appState.engineSnap.position_sec + 5) });
       } else if (e.code === "ArrowLeft" && appState.engineSnap?.duration_sec > 0 && invoke) {
@@ -2574,7 +2916,7 @@
       muteBtn.innerHTML = appState.audioSettings.muted ? "&#128263;" : "&#128266;";
       updateModePill();
       await invoke("update_audio_settings", { settings: appState.audioSettings }).catch(() => {});
-      await refreshDevices();
+      await Promise.all([refreshDevices(), refreshMidiState()]);
     }
 
     // Subscribe to Rust engine & Windows SMTC / System Tray events
@@ -2619,6 +2961,10 @@
             updateQueueBadges();
             appState.djSuggestionsSeedKey = "";
             pushWindowsMediaControls(tr, true, false);
+            if (window.DeckarrDJ) {
+              const activeDeck = appState.engineSnap?.active_deck ?? 0;
+              window.DeckarrDJ.setDeckAnalysis(activeDeck, tr, appState.activeAnalysis);
+            }
             drawWaveform();
             if (appState.activeView === "queue" || appState.activeView === "loose") renderCurrentView();
           }
@@ -2633,6 +2979,42 @@
             await syncAudioSettings({ mode: "automix" });
             await invoke("trigger_mix_now");
           }
+        }
+      });
+
+      // Subscribe to native USB-MIDI controller events (Browse, Load Deck A/B, Hot Cues, MIDI Learn, Hot-Plug)
+      await listen("deckarr://midi-event", async (event) => {
+        const p = event.payload || {};
+        if (p.kind === "status_changed" && p.status) {
+          appState.midiStatus = p.status;
+          if (window.DeckarrDJ) window.DeckarrDJ.setMidiStatus(p.status);
+          if (appState.activeView === "audio") renderCurrentView();
+        } else if (p.kind === "learn_captured") {
+          toast(`🎹 MIDI geleerd: ${p.action} → Ch${(p.channel || 0) + 1} #${p.control}`, "success");
+          await refreshMidiState();
+          if (appState.activeView === "audio") renderCurrentView();
+        } else if (p.kind === "browse_scroll") {
+          const rows = Array.from(document.querySelectorAll("#view-container tr[data-l-idx], #view-container tr[data-q-idx]"));
+          if (!rows.length) return;
+          appState.midiBrowseIdx = Math.max(0, Math.min(rows.length - 1, appState.midiBrowseIdx + (p.delta > 0 ? 1 : -1)));
+          rows.forEach((r, idx) => r.classList.toggle("playing-row", idx === appState.midiBrowseIdx));
+          rows[appState.midiBrowseIdx]?.scrollIntoView({ block: "nearest" });
+        } else if (p.kind === "load_track") {
+          const deck = p.deck === 1 ? 1 : 0;
+          const visible = getFilteredLoose();
+          const chosen = visible[appState.midiBrowseIdx] || visible[0] || appState.queue[appState.queueIndex + 1] || appState.queue[0];
+          if (chosen) {
+            await loadTrackIntoDeck(deck, chosen.label ? chosen : mapLooseToQueueItem(chosen));
+          } else {
+            toast("Open Loose Tracks om tracks met de controller te laden.", "info");
+          }
+        } else if (p.kind === "hot_cue") {
+          const deck = p.deck === 1 ? 1 : 0;
+          const ds = appState.engineSnap?.decks?.[deck];
+          if (!ds || !ds.loaded || !invoke) return;
+          const pad = p.pad || 1;
+          const targetSec = pad === 1 ? ds.cue_sec : pad === 2 ? ds.duration_sec * 0.25 : pad === 3 ? ds.duration_sec * 0.5 : ds.duration_sec * 0.75;
+          invoke("dj_deck_seek", { deckIdx: deck, sec: targetSec }).catch(() => {});
         }
       });
     }

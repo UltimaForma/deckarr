@@ -178,7 +178,7 @@ impl StereoBiquad {
     }
 }
 
-/// Per-deck DJ Channel Strip (Isolator Low-Cut, 3-band EQ, Pioneer DJM HPF & LPF)
+/// Per-deck DJ Channel Strip (Isolator Low-Cut, 3-band EQ, Pioneer DJM HPF & LPF, Trim + PFL tap)
 pub struct DeckStripDsp {
     pub low_cut: StereoBiquad,
     pub low_shelf: StereoBiquad,
@@ -187,6 +187,7 @@ pub struct DeckStripDsp {
     pub hpf: StereoBiquad,
     pub lpf: StereoBiquad,
     pub rg_gain: f64,
+    pub trim_gain: f64,
     pub xfade_gain: f64,
     pub echo_send: f64,
     pub reverb_send: f64,
@@ -202,6 +203,7 @@ impl DeckStripDsp {
             hpf: StereoBiquad::new_bypass(),
             lpf: StereoBiquad::new_bypass(),
             rg_gain: 1.0,
+            trim_gain: 1.0,
             xfade_gain: 1.0,
             echo_send: 0.0,
             reverb_send: 0.0,
@@ -221,13 +223,15 @@ impl DeckStripDsp {
         self.hpf.reset();
         self.lpf.set_bypass();
         self.lpf.reset();
+        self.trim_gain = 1.0;
         self.xfade_gain = xfade_gain;
         self.echo_send = 0.0;
         self.reverb_send = 0.0;
     }
 
+    /// Returns (dry_post_fader, pfl_pre_fader, echo_send, reverb_send)
     #[inline]
-    pub fn process(&mut self, l: f64, r: f64) -> ((f64, f64), (f64, f64), (f64, f64)) {
+    pub fn process(&mut self, l: f64, r: f64) -> ((f64, f64), (f64, f64), (f64, f64), (f64, f64)) {
         let (l, r) = self.low_cut.process(l, r);
         let (l, r) = self.low_shelf.process(l, r);
         let (l, r) = self.mid_peak.process(l, r);
@@ -235,13 +239,15 @@ impl DeckStripDsp {
         let (l, r) = self.hpf.process(l, r);
         let (l, r) = self.lpf.process(l, r);
 
-        let rg_l = l * self.rg_gain;
-        let rg_r = r * self.rg_gain;
+        let pre_scale = self.rg_gain * self.trim_gain;
+        let pfl_l = l * pre_scale;
+        let pfl_r = r * pre_scale;
 
-        let dry = (rg_l * self.xfade_gain, rg_r * self.xfade_gain);
-        let echo = (rg_l * self.echo_send, rg_r * self.echo_send);
-        let rev = (rg_l * self.reverb_send, rg_r * self.reverb_send);
-        (dry, echo, rev)
+        let dry = (pfl_l * self.xfade_gain, pfl_r * self.xfade_gain);
+        let pfl = (pfl_l, pfl_r);
+        let echo = (pfl_l * self.echo_send, pfl_r * self.echo_send);
+        let rev = (pfl_l * self.reverb_send, pfl_r * self.reverb_send);
+        (dry, pfl, echo, rev)
     }
 }
 

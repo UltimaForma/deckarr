@@ -1,6 +1,8 @@
 mod audio;
 mod media;
+mod midi;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,9 +19,14 @@ use crate::audio::{
     AudioDeviceInfo, AudioSettings, EngineStateSnapshot, OutputStatus, RecordingSummary, TrackMeta,
 };
 use crate::media::WindowsMediaBridge;
+use crate::midi::{
+    list_midi_devices as scan_midi_devices, MidiDeviceInfo, MidiManager, MidiProfile, MidiStatus,
+    MidiUiEvent,
+};
 
 struct AppState {
     engine: Arc<NativeAudioEngine>,
+    midi: Arc<MidiManager>,
     http: reqwest::blocking::Client,
     media: Arc<parking_lot::Mutex<Option<WindowsMediaBridge>>>,
 }
@@ -185,6 +192,181 @@ fn get_engine_state(state: State<'_, AppState>) -> EngineStateSnapshot {
     state.engine.snapshot()
 }
 
+// ============================================================================
+// Dual-Deck Manual DJ Mode Commands
+// ============================================================================
+
+#[tauri::command]
+fn dj_set_mode(state: State<'_, AppState>, enabled: bool) {
+    state.engine.dj_set_mode(enabled);
+}
+
+#[tauri::command]
+fn dj_load_deck(
+    state: State<'_, AppState>,
+    deck_idx: usize,
+    url: String,
+    meta: TrackMeta,
+) -> Result<(), String> {
+    state.engine.dj_load_deck(deck_idx, url, meta);
+    Ok(())
+}
+
+#[tauri::command]
+fn dj_update_deck_meta(
+    state: State<'_, AppState>,
+    deck_idx: usize,
+    meta: TrackMeta,
+) -> Result<(), String> {
+    state.engine.dj_update_deck_meta(deck_idx, meta);
+    Ok(())
+}
+
+#[tauri::command]
+fn dj_deck_toggle_play(state: State<'_, AppState>, deck_idx: usize) -> bool {
+    state.engine.dj_deck_toggle_play(deck_idx)
+}
+
+#[tauri::command]
+fn dj_deck_set_playing(state: State<'_, AppState>, deck_idx: usize, playing: bool) {
+    state.engine.dj_deck_set_playing(deck_idx, playing);
+}
+
+#[tauri::command]
+fn dj_deck_seek(state: State<'_, AppState>, deck_idx: usize, sec: f64) {
+    state.engine.dj_deck_seek(deck_idx, sec);
+}
+
+#[tauri::command]
+fn dj_deck_cue(state: State<'_, AppState>, deck_idx: usize, pressed: bool) {
+    state.engine.dj_deck_cue(deck_idx, pressed);
+}
+
+#[tauri::command]
+fn dj_deck_set_cue_point(state: State<'_, AppState>, deck_idx: usize, sec: f64) {
+    state.engine.dj_deck_set_cue_point(deck_idx, sec);
+}
+
+#[tauri::command]
+fn dj_deck_set_rate(state: State<'_, AppState>, deck_idx: usize, rate: f64) {
+    state.engine.dj_deck_set_rate(deck_idx, rate);
+}
+
+#[tauri::command]
+fn dj_deck_nudge(state: State<'_, AppState>, deck_idx: usize, delta_rate: f64) {
+    state.engine.dj_deck_nudge(deck_idx, delta_rate);
+}
+
+#[tauri::command]
+fn dj_deck_beat_sync(state: State<'_, AppState>, deck_idx: usize) -> bool {
+    state.engine.dj_deck_beat_sync(deck_idx)
+}
+
+#[tauri::command]
+fn dj_deck_set_eq(state: State<'_, AppState>, deck_idx: usize, band: String, db: f64) {
+    state.engine.dj_deck_set_eq(deck_idx, &band, db);
+}
+
+#[tauri::command]
+fn dj_deck_set_eq_kill(state: State<'_, AppState>, deck_idx: usize, band: String, killed: bool) {
+    state.engine.dj_deck_set_eq_kill(deck_idx, &band, killed);
+}
+
+#[tauri::command]
+fn dj_deck_set_filter(state: State<'_, AppState>, deck_idx: usize, val: f64) {
+    state.engine.dj_deck_set_filter(deck_idx, val);
+}
+
+#[tauri::command]
+fn dj_deck_set_trim(state: State<'_, AppState>, deck_idx: usize, db: f64) {
+    state.engine.dj_deck_set_trim(deck_idx, db);
+}
+
+#[tauri::command]
+fn dj_deck_set_fader(state: State<'_, AppState>, deck_idx: usize, val: f64) {
+    state.engine.dj_deck_set_fader(deck_idx, val);
+}
+
+#[tauri::command]
+fn dj_set_crossfader(state: State<'_, AppState>, val: f64) {
+    state.engine.dj_set_crossfader(val);
+}
+
+#[tauri::command]
+fn dj_deck_set_pfl(state: State<'_, AppState>, deck_idx: usize, enabled: bool) {
+    state.engine.dj_deck_set_pfl(deck_idx, enabled);
+}
+
+#[tauri::command]
+fn dj_deck_toggle_pfl(state: State<'_, AppState>, deck_idx: usize) -> bool {
+    state.engine.dj_deck_toggle_pfl(deck_idx)
+}
+
+#[tauri::command]
+fn dj_set_cue_mix(state: State<'_, AppState>, cue_mix: f64, cue_volume: f64) {
+    state.engine.dj_set_cue_mix(cue_mix, cue_volume);
+}
+
+#[tauri::command]
+fn dj_trigger_auto_transition(state: State<'_, AppState>, from_deck: usize) -> Result<(), String> {
+    state.engine.dj_trigger_auto_transition(from_deck)
+}
+
+// ============================================================================
+// USB-MIDI Controller & MIDI Learn Commands
+// ============================================================================
+
+#[tauri::command]
+fn list_midi_devices() -> Vec<MidiDeviceInfo> {
+    scan_midi_devices()
+}
+
+#[tauri::command]
+fn get_midi_status(state: State<'_, AppState>) -> MidiStatus {
+    state.midi.get_status()
+}
+
+#[tauri::command]
+fn connect_midi_device(state: State<'_, AppState>, device_name: String) -> Result<MidiStatus, String> {
+    state.midi.connect(device_name)
+}
+
+#[tauri::command]
+fn disconnect_midi_device(state: State<'_, AppState>) -> MidiStatus {
+    state.midi.disconnect()
+}
+
+#[tauri::command]
+fn list_midi_profiles(state: State<'_, AppState>) -> Vec<MidiProfile> {
+    state.midi.list_profiles()
+}
+
+#[tauri::command]
+fn set_active_midi_profile(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<MidiStatus, String> {
+    state.midi.set_active_profile(profile_id)
+}
+
+#[tauri::command]
+fn save_midi_profile(
+    state: State<'_, AppState>,
+    profile: MidiProfile,
+) -> Result<MidiProfile, String> {
+    state.midi.save_profile(profile)
+}
+
+#[tauri::command]
+fn start_midi_learn(state: State<'_, AppState>, action: String) -> MidiStatus {
+    state.midi.start_learn(action)
+}
+
+#[tauri::command]
+fn cancel_midi_learn(state: State<'_, AppState>) -> MidiStatus {
+    state.midi.cancel_learn()
+}
+
 #[derive(Debug, Deserialize)]
 struct MediaUpdatePayload {
     title: String,
@@ -215,6 +397,10 @@ fn update_media_controls(state: State<'_, AppState>, payload: MediaUpdatePayload
 
 fn emit_frontend(app: &AppHandle, ev: FrontendEvent) {
     let _ = app.emit("deckarr://engine-event", ev);
+}
+
+fn emit_midi(app: &AppHandle, ev: MidiUiEvent) {
+    let _ = app.emit("deckarr://midi-event", ev);
 }
 
 fn setup_system_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -292,6 +478,11 @@ fn setup_system_tray(app: &AppHandle) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let engine = Arc::new(NativeAudioEngine::new());
+    let midi_profiles_dir = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .map(|d| d.join("Deckarr").join("midi_profiles"));
+    let midi = MidiManager::new(Arc::clone(&engine), midi_profiles_dir);
+
     let http = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(120))
@@ -302,11 +493,13 @@ pub fn run() {
         Arc::new(parking_lot::Mutex::new(None));
 
     let engine_setup = Arc::clone(&engine);
+    let midi_setup = Arc::clone(&midi);
     let media_setup = Arc::clone(&media_holder);
 
     tauri::Builder::default()
         .manage(AppState {
             engine,
+            midi,
             http,
             media: media_holder,
         })
@@ -331,6 +524,12 @@ pub fn run() {
                 EngineNotification::TransitionStatus { message } => {
                     emit_frontend(&ev_handle, FrontendEvent::TransitionStatus { message });
                 }
+            });
+
+            // Forward USB-MIDI browser/load/learn/status events directly to the UI
+            let midi_handle = handle.clone();
+            midi_setup.set_ui_notifier(move |ev| {
+                emit_midi(&midi_handle, ev);
             });
 
             // Initialize Windows SMTC hardware media keys on the main window HWND
@@ -383,7 +582,37 @@ pub fn run() {
             start_mix_recording,
             stop_mix_recording,
             get_engine_state,
-            update_media_controls
+            update_media_controls,
+            dj_set_mode,
+            dj_load_deck,
+            dj_update_deck_meta,
+            dj_deck_toggle_play,
+            dj_deck_set_playing,
+            dj_deck_seek,
+            dj_deck_cue,
+            dj_deck_set_cue_point,
+            dj_deck_set_rate,
+            dj_deck_nudge,
+            dj_deck_beat_sync,
+            dj_deck_set_eq,
+            dj_deck_set_eq_kill,
+            dj_deck_set_filter,
+            dj_deck_set_trim,
+            dj_deck_set_fader,
+            dj_set_crossfader,
+            dj_deck_set_pfl,
+            dj_deck_toggle_pfl,
+            dj_set_cue_mix,
+            dj_trigger_auto_transition,
+            list_midi_devices,
+            get_midi_status,
+            connect_midi_device,
+            disconnect_midi_device,
+            list_midi_profiles,
+            set_active_midi_profile,
+            save_midi_profile,
+            start_midi_learn,
+            cancel_midi_learn
         ])
         .run(tauri::generate_context!())
         .expect("error while running Deckarr Desktop Player");

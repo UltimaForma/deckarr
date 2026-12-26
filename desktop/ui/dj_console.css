@@ -1,0 +1,578 @@
+/* Deckarr Phase 3 — Expandable Dual-Deck DJ Mode Console (Pioneer DDJ / djay Pro 6 inspired) */
+
+.dj-dock {
+  background: linear-gradient(180deg, rgba(10, 15, 28, 0.98) 0%, rgba(13, 20, 36, 0.98) 100%);
+  border-bottom: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  flex-shrink: 0;
+  max-height: 62vh;
+  overflow-y: auto;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+body.dj-mode-open .player-bar .wave-row {
+  display: none;
+}
+body.dj-mode-open .player-bar .dj-stacked-deck-b {
+  display: none !important;
+}
+body.dj-mode-open .app-shell {
+  height: calc(100vh - 76px);
+}
+body.dj-mode-open .player-bar {
+  height: 76px;
+  justify-content: center;
+  padding: 8px 16px;
+}
+body.dj-mode-open .toast-container {
+  bottom: 86px;
+}
+
+body.dj-mode-fullscreen .sidebar,
+body.dj-mode-fullscreen .topbar,
+body.dj-mode-fullscreen .view-container {
+  display: none !important;
+}
+body.dj-mode-fullscreen .app-shell {
+  grid-template-columns: 1fr;
+}
+body.dj-mode-fullscreen .dj-dock {
+  flex: 1;
+  max-height: none;
+  border-bottom: none;
+}
+
+/* Header bar */
+.djc-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.djc-header-left,
+.djc-header-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.djc-title {
+  font-weight: 800;
+  font-size: 0.88rem;
+  letter-spacing: 0.05em;
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.djc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-strong);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.djc-chip.ok {
+  border-color: rgba(52, 211, 153, 0.5);
+  color: var(--success);
+  background: rgba(52, 211, 153, 0.12);
+}
+.djc-chip.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(0, 212, 255, 0.14);
+}
+.djc-chip:hover {
+  border-color: var(--accent);
+  color: var(--text-main);
+}
+
+/* Stacked Zoomed Live Beatgrid Waveforms */
+.djc-zoom-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: #070b14;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 5px 6px;
+}
+.djc-zoom-row {
+  position: relative;
+  height: 54px;
+  width: 100%;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #0a101d;
+  cursor: ew-resize;
+}
+body.dj-mode-fullscreen .djc-zoom-row {
+  height: 74px;
+}
+.djc-zoom-row canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.djc-phase-strip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 14px;
+  font-size: 0.65rem;
+  color: var(--text-muted);
+}
+.djc-phase-track {
+  position: relative;
+  width: 180px;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.djc-phase-center {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background: rgba(255, 255, 255, 0.45);
+}
+.djc-phase-dot {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 99px;
+  background: var(--success);
+  transition: left 0.06s linear;
+}
+
+/* 3-Column Deck A | Mixer | Deck B Console */
+.djc-grid {
+  display: grid;
+  grid-template-columns: minmax(255px, 1fr) minmax(350px, 415px) minmax(255px, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+@media (max-width: 1120px) {
+  .djc-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.djc-deck {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.djc-deck.deck-a {
+  border-top: 2px solid #00d4ff;
+}
+.djc-deck.deck-b {
+  border-top: 2px solid #a78bfa;
+}
+
+.djc-deck-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.djc-deck-id {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+.deck-a .djc-deck-id {
+  background: rgba(0, 212, 255, 0.18);
+  color: #22d3ee;
+  border: 1px solid rgba(0, 212, 255, 0.5);
+}
+.deck-b .djc-deck-id {
+  background: rgba(167, 139, 250, 0.2);
+  color: #c4b5fd;
+  border: 1px solid rgba(167, 139, 250, 0.55);
+}
+
+.djc-deck-info {
+  min-width: 0;
+  flex: 1;
+}
+.djc-deck-title {
+  font-weight: 700;
+  font-size: 0.84rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.djc-deck-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  font-family: ui-monospace, Consolas, monospace;
+}
+.djc-bpm-readout {
+  font-size: 0.92rem;
+  font-weight: 800;
+  font-family: ui-monospace, Consolas, monospace;
+  text-align: right;
+  line-height: 1.1;
+  flex-shrink: 0;
+}
+.djc-bpm-sub {
+  font-size: 0.66rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+/* Per-Deck Overview Waveform */
+.djc-overview {
+  position: relative;
+  height: 36px;
+  width: 100%;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #090e1a;
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.djc-overview canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Transport Controls */
+.djc-transport {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr 0.95fr 0.95fr;
+  gap: 6px;
+}
+.djc-btn {
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-2);
+  color: var(--text-main);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transition: border-color 0.12s, background 0.12s, box-shadow 0.12s;
+}
+.djc-btn:hover {
+  border-color: var(--accent);
+}
+.djc-btn.play-active {
+  background: linear-gradient(135deg, #00d4ff, #2563eb);
+  color: #06101d;
+  border-color: transparent;
+  box-shadow: 0 0 12px rgba(0, 212, 255, 0.4);
+}
+.deck-b .djc-btn.play-active {
+  background: linear-gradient(135deg, #a78bfa, #7c3aed);
+  color: #0a0616;
+  box-shadow: 0 0 12px rgba(167, 139, 250, 0.45);
+}
+.djc-btn.cue-btn-pad {
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fcd34d;
+}
+.djc-btn.cue-btn-pad:active {
+  background: rgba(251, 191, 36, 0.28);
+}
+.djc-btn.sync-active {
+  background: rgba(52, 211, 153, 0.22);
+  border-color: var(--success);
+  color: var(--success);
+  box-shadow: 0 0 10px rgba(52, 211, 153, 0.3);
+}
+.djc-btn.pfl-active {
+  background: rgba(251, 191, 36, 0.24);
+  border-color: #fbbf24;
+  color: #fde047;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.35);
+}
+
+/* Pitch & Hot Cues Row */
+.djc-pitch-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.djc-pitch-slider {
+  flex: 1;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.djc-mini-btn {
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-2);
+  color: var(--text-main);
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.djc-mini-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Center 2-Channel DJ Mixer */
+.djc-mixer {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.djc-mixer-top {
+  display: grid;
+  grid-template-columns: 1fr 94px 1fr;
+  gap: 8px;
+  align-items: start;
+}
+.djc-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+}
+.djc-strip-label {
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
+/* Custom SVG Rotary Knob */
+.djc-knob-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  justify-content: center;
+}
+.djc-knob-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.djc-knob-svg {
+  width: 36px;
+  height: 36px;
+  display: block;
+}
+.djc-knob-lbl {
+  font-size: 0.6rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.djc-knob-val {
+  font-size: 0.6rem;
+  font-family: ui-monospace, Consolas, monospace;
+  color: var(--text-main);
+}
+.djc-kill-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-2);
+  color: var(--text-muted);
+  font-size: 0.62rem;
+  font-weight: 800;
+  cursor: pointer;
+  padding: 0;
+}
+.djc-kill-btn.killed {
+  background: rgba(248, 113, 113, 0.25);
+  border-color: var(--danger);
+  color: #fca5a5;
+}
+
+/* Center Faders + Vertical VU + Cue Monitor */
+.djc-center-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.djc-fader-vu-bay {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 112px;
+  width: 100%;
+  background: rgba(8, 12, 22, 0.6);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 4px;
+}
+.djc-v-fader {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  height: 94px;
+  width: 22px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.djc-v-fader.fader-b {
+  accent-color: #a78bfa;
+}
+.djc-vu-pair {
+  display: flex;
+  gap: 3px;
+  height: 92px;
+  align-items: flex-end;
+}
+.djc-vu-col {
+  width: 7px;
+  height: 100%;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 3px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+.djc-vu-bar {
+  width: 100%;
+  height: 0%;
+  background: linear-gradient(0deg, #34d399 0%, #22d3ee 62%, #fbbf24 86%, #f87171 100%);
+  transition: height 0.06s linear;
+}
+
+.djc-cue-box {
+  width: 100%;
+  background: rgba(8, 12, 22, 0.6);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.djc-cue-knobs {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  width: 100%;
+}
+
+/* Crossfader Bay */
+.djc-xf-bay {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(8, 12, 22, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 9px;
+}
+.djc-xf-slider {
+  flex: 1;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.djc-xf-curve {
+  background: var(--bg-surface-2);
+  color: var(--text-main);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-size: 0.68rem;
+}
+
+/* Deck Load [A]/[B] pills in Library / Queue tables */
+.deck-load-btn {
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-main);
+  font-size: 0.68rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.deck-load-btn.load-a:hover {
+  border-color: #00d4ff;
+  color: #22d3ee;
+  background: rgba(0, 212, 255, 0.14);
+}
+.deck-load-btn.load-b:hover {
+  border-color: #a78bfa;
+  color: #c4b5fd;
+  background: rgba(167, 139, 250, 0.16);
+}
+
+/* MIDI Learn Grid in Audio Settings */
+.midi-learn-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+  gap: 7px;
+  margin-top: 10px;
+}
+.midi-learn-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border);
+  font-size: 0.76rem;
+}
+.midi-learn-item.is-learning {
+  border-color: var(--warn);
+  background: rgba(251, 191, 36, 0.15);
+}
+.midi-bind-tag {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.66rem;
+  color: var(--accent);
+}

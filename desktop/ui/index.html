@@ -13,6 +13,7 @@
     })();
   </script>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="dj_console.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -110,6 +111,8 @@
         <div class="topbar-actions" id="topbar-actions"></div>
       </header>
 
+      <section class="dj-dock hidden" id="dj-dock"></section>
+
       <section class="view-container" id="view-container">
         <div class="empty-state">Laden...</div>
       </section>
@@ -202,6 +205,7 @@
         <button class="pill-btn cue-btn" id="btn-cue-in" title="Mix-IN cuepoint opslaan op server">[ IN</button>
         <button class="pill-btn cue-btn" id="btn-cue-out" title="Mix-OUT cuepoint opslaan op server">OUT ]</button>
         <button class="pill-btn mix-btn" id="btn-mix-now" title="Start sample-accurate beatlocked overgang naar de volgende track">&#127899; Mix Now</button>
+        <button class="pill-btn" id="btn-dj-mode" title="Open 1-klik Dual-Deck DJ Mode met EQ, Filter, Crossfader &amp; Cue (sneltoets D)">&#127911; DJ Mode</button>
         <button class="pill-btn rec-btn" id="btn-rec-mix" title="Neem je live Auto-DJ mix lossless op als WAV + automatische .cue tracklist">&#128308; Rec Mix</button>
         <button class="pill-btn" id="btn-queue-pill" title="Open Up Next wachtrij &amp; Live DJ Suggesties">&#128220; Up Next</button>
         <button class="pill-btn" id="btn-mode-pill" title="Open Audio / DAC &amp; Automix instellingen">Gapless</button>
@@ -213,6 +217,7 @@
 
   <div class="toast-container" id="toast-container"></div>
 
+  <script src="dj_console.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
