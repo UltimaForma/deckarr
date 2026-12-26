@@ -2,6 +2,11 @@
 
 ## Upcoming Features (To-Do)
 
+### 🌐 DJ Sets, Radio Shows & Discovery
+- [ ] **SoundCloud / Mixcloud / YouTube DJ Sets & Radio Shows Downloader (`yt-dlp` + Auto `.cue`):** Download individual DJ sets by URL or follow favorite artists & weekly radio shows (e.g. *ASOT*, *ABGT*, *Anjunadeep Edition*, *Pure Trance Radio*) with cover art and metadata into a dedicated library folder; automatically generate a `.cue` sheet from description timestamps or pasted tracklists (clickable chapters on the waveform) and train the DJ Transition Brain.
+- [ ] **Set Tracklist → "Grab Missing Tracks" & Local FLAC Remake:** Inspect any downloaded or pasted DJ set tracklist (1001Tracklists / SoundCloud / YouTube), show live `✓ In Loose` / `✓ Owned` badges per track, 1-click search & download missing tracks straight into **Loose Tracks** (Soulseek/Prowlarr), or launch a local Auto-DJ remake using your own lossless files.
+- [ ] **Electronic Charts & Discover:** Genre-focused discovery & charts (*Trance*, *Progressive House*, *Melodic Techno*, *Deep House*) with live local ownership checks and 1-click Loose Tracks search/download for missing tracks.
+
 ### 💻 Windows Desktop Player (Hybrid "Plex + Plexamp" Model)
 - [ ] **Phase 3 — Expandable Dual-Deck DJ Mode & Hardware:** Switch with 1 click from listening player to full Dual-Deck DJ view (stacked waveforms, EQ/faders), 4-channel **Master + Headphone Cue** routing, and **USB-MIDI** controller support (including a ready-to-use mapping for Pioneer/AlphaTheta **DDJ-FLX4**).
 
