@@ -10514,6 +10514,345 @@ function _paintElectronicCharts() {
   `;
 }
 
+/* ============================================================================
+   Local Party Sessions & Phone Remote Host (Radio / Jukebox / Session)
+   + Fullscreen Interactive Player Skins & Club Visualizers Adapter
+   ============================================================================ */
+
+const _partyHost = {
+  code: "",
+  hostToken: "",
+  mode: "jukebox",
+  shareUrl: "",
+  qrUrl: "",
+  guestCount: 0,
+  ws: null,
+  pushTimer: null,
+};
+
+function _buildWebHostSessionState() {
+  const tr = playerState.queue[playerState.index] || null;
+  const audio = _getAudioEl();
+  const upNext = playerState.queue.slice(playerState.index + 1, playerState.index + 16).map((t, off) => ({
+    label: t.label || `${t.artist || ""} — ${t.title || ""}`,
+    bpm: t.bpm || null,
+    camelot_key: t.camelot_key || "",
+    match_reason: t.match_reason || "",
+    queue_index: playerState.index + 1 + off,
+  }));
+  const coverUrl = tr
+    ? (tr.cover_url || (tr.file_path ? `/api/audio/artwork?path=${encodeURIComponent(tr.file_path)}` : ""))
+    : "";
+  return {
+    playing: Boolean(audio && !audio.paused && audio.src),
+    position_sec: audio ? Number(audio.currentTime) || 0 : 0,
+    duration_sec: audio && Number.isFinite(audio.duration) ? audio.duration : 0,
+    title: tr ? (tr.title || tr.label || "") : "Geen track actief",
+    artist: tr ? (tr.artist || "") : "",
+    label: tr ? (tr.label || "") : "",
+    cover_url: coverUrl,
+    bpm: playerState.bpm || tr?.bpm || null,
+    camelot_key: playerState.camelotKey || tr?.camelot_key || "",
+    energy_score: playerState.energyScore ?? tr?.energy_score ?? null,
+    volume: window.CompilarrEngine ? window.CompilarrEngine.settings.volume : (audio ? audio.volume : 0.9),
+    transition_status: document.getElementById("player-mix-status")?.textContent || "",
+    up_next: upNext,
+  };
+}
+
+function _pushPartyHostStateNow() {
+  if (!_partyHost.ws || _partyHost.ws.readyState !== WebSocket.OPEN) return;
+  try {
+    _partyHost.ws.send(JSON.stringify({ kind: "state_update", state: _buildWebHostSessionState() }));
+  } catch (_) {}
+}
+
+function _updatePartyPillBadge() {
+  const btn = document.getElementById("player-party-btn");
+  if (!btn) return;
+  if (_partyHost.code) {
+    btn.classList.add("active");
+    btn.innerHTML = `&#128225; ${_partyHost.code} (${_partyHost.guestCount})`;
+  } else {
+    btn.classList.remove("active");
+    btn.innerHTML = `&#128225; Party`;
+  }
+}
+
+function _connectWebPartyHostWs() {
+  if (!_partyHost.code || !_partyHost.hostToken) return;
+  if (_partyHost.ws) {
+    try { _partyHost.ws.close(); } catch (_) {}
+  }
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${proto}//${location.host}/ws/sessions/${_partyHost.code}?role=host&token=${encodeURIComponent(_partyHost.hostToken)}`);
+  _partyHost.ws = ws;
+
+  ws.onopen = () => {
+    _pushPartyHostStateNow();
+    if (_partyHost.pushTimer) clearInterval(_partyHost.pushTimer);
+    _partyHost.pushTimer = setInterval(_pushPartyHostStateNow, 1000);
+  };
+  ws.onmessage = async (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.kind === "session_state" && msg.session) {
+        _partyHost.guestCount = msg.session.guest_count || 0;
+        _partyHost.mode = msg.session.mode || _partyHost.mode;
+        _updatePartyPillBadge();
+        const cntEl = document.getElementById("party-guest-count");
+        if (cntEl) cntEl.textContent = String(_partyHost.guestCount);
+      } else if (msg.kind === "host_command") {
+        await _handleWebPartyCommand(msg);
+      }
+    } catch (_) {}
+  };
+  ws.onclose = () => {
+    if (_partyHost.pushTimer) {
+      clearInterval(_partyHost.pushTimer);
+      _partyHost.pushTimer = null;
+    }
+    if (_partyHost.code) {
+      setTimeout(_connectWebPartyHostWs, 2500);
+    }
+  };
+}
+
+async function _handleWebPartyCommand(msg) {
+  const cmd = msg.command;
+  const audio = _getAudioEl();
+  if (cmd === "jukebox_add" && msg.track && msg.track.file_path) {
+    const slot = Math.max(0, Number(msg.fair_slot) || 0);
+    const insertAt = Math.min(playerState.queue.length, Math.max(0, playerState.index + 1 + slot));
+    if (!playerState.queue.length || playerState.index < 0) {
+      playerState.queue = [msg.track];
+      playerState.index = 0;
+      await _loadCurrentQueueTrack();
+    } else {
+      playerState.queue.splice(insertAt, 0, msg.track);
+      if (insertAt === playerState.index + 1 && window.CompilarrEngine) {
+        window.CompilarrEngine.invalidateStandbyPreload?.();
+      }
+      updatePlayerQueueButton();
+      if (playerState.queueDrawerOpen) renderQueueDrawer();
+    }
+    toast(`🎉 ${msg.guest_name || "Guest"} requested: ${msg.track.label}`, "success");
+    if (_partyHost.ws && _partyHost.ws.readyState === WebSocket.OPEN && msg.request_id) {
+      _partyHost.ws.send(JSON.stringify({ kind: "request_dispatched", request_id: msg.request_id }));
+    }
+    _pushPartyHostStateNow();
+    return;
+  }
+
+  if (cmd === "toggle") document.getElementById("player-play-btn")?.click();
+  else if (cmd === "play" && audio && audio.paused) document.getElementById("player-play-btn")?.click();
+  else if (cmd === "pause" && audio && !audio.paused) document.getElementById("player-play-btn")?.click();
+  else if (cmd === "next") document.getElementById("player-next-btn")?.click();
+  else if (cmd === "prev") document.getElementById("player-prev-btn")?.click();
+  else if (cmd === "mix_now") triggerDjMixNow();
+  else if (cmd === "seek" && typeof msg.value === "number" && audio) {
+    audio.currentTime = Math.max(0, Math.min(audio.duration || 0, msg.value));
+  } else if (cmd === "volume" && typeof msg.value === "number") {
+    const sl = document.getElementById("player-volume");
+    if (sl) {
+      sl.value = String(Math.max(0, Math.min(1, msg.value)));
+      sl.dispatchEvent(new Event("input"));
+    }
+  } else if (cmd === "play_queue_idx" && typeof msg.value === "number") {
+    if (msg.value >= 0 && msg.value < playerState.queue.length) {
+      playerState.index = msg.value;
+      await _loadCurrentQueueTrack();
+    }
+  }
+  setTimeout(_pushPartyHostStateNow, 150);
+}
+
+async function startWebPartySession(mode = "jukebox") {
+  try {
+    const res = await api("/api/sessions", {
+      method: "POST",
+      body: JSON.stringify({ host_name: "Deckarr Web Player", mode }),
+    });
+    _partyHost.code = res.code;
+    _partyHost.hostToken = res.host_token;
+    _partyHost.mode = res.mode;
+    _partyHost.shareUrl = res.share_url;
+    _partyHost.qrUrl = res.qr_url;
+    _partyHost.guestCount = 0;
+    _updatePartyPillBadge();
+    _connectWebPartyHostWs();
+    toast(`📡 Party Session ${res.code} started (${res.mode})!`, "success");
+    openPartySessionModal();
+  } catch (err) {
+    toast(`Could not start session: ${err.message}`, "error");
+  }
+}
+
+async function setWebPartyMode(mode) {
+  if (!_partyHost.code) return;
+  try {
+    await api(`/api/sessions/${_partyHost.code}/mode`, {
+      method: "PUT",
+      body: JSON.stringify({ host_token: _partyHost.hostToken, mode }),
+    });
+    _partyHost.mode = mode;
+    toast(`Session mode switched to ${mode.toUpperCase()}`, "success");
+    openPartySessionModal();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function endWebPartySession() {
+  if (!_partyHost.code) return;
+  const code = _partyHost.code;
+  const tok = _partyHost.hostToken;
+  _partyHost.code = "";
+  _partyHost.hostToken = "";
+  if (_partyHost.pushTimer) clearInterval(_partyHost.pushTimer);
+  if (_partyHost.ws) {
+    try { _partyHost.ws.close(); } catch (_) {}
+    _partyHost.ws = null;
+  }
+  _updatePartyPillBadge();
+  await api(`/api/sessions/${code}?host_token=${encodeURIComponent(tok)}`, { method: "DELETE" }).catch(() => {});
+  closeModal();
+  toast("Party Session ended.", "info");
+}
+
+function openPartySessionModal() {
+  if (!_partyHost.code) {
+    openModal(
+      "📡 Local Party Session & Phone Remote",
+      "Share your live Deckarr playback over LAN via QR code — Radio, Fair Jukebox, or full Phone Remote.",
+      `
+        <div class="preset-grid">
+          <div class="preset-card" style="flex-direction:column;align-items:stretch;">
+            <div>
+              <strong>&#128251; Radio Mode</strong>
+              <div class="muted" style="font-size:0.78rem;margin-top:3px;">Guests see Now Playing &amp; Up Next on their phone or TV (read-only).</div>
+            </div>
+            <button class="btn btn-primary btn-sm" onclick="startWebPartySession('radio')">Start Radio</button>
+          </div>
+          <div class="preset-card" style="flex-direction:column;align-items:stretch;">
+            <div>
+              <strong>&#127925; Jukebox Mode</strong>
+              <div class="muted" style="font-size:0.78rem;margin-top:3px;">Guests search &amp; request tracks in fair round-robin turns — Auto-DJ mixes them!</div>
+            </div>
+            <button class="btn btn-primary btn-sm" onclick="startWebPartySession('jukebox')">Start Jukebox</button>
+          </div>
+          <div class="preset-card" style="flex-direction:column;align-items:stretch;">
+            <div>
+              <strong>&#128241; Session / Remote</strong>
+              <div class="muted" style="font-size:0.78rem;margin-top:3px;">Full playback, Mix Now, seek, volume &amp; queue control from your phone.</div>
+            </div>
+            <button class="btn btn-primary btn-sm" onclick="startWebPartySession('session')">Start Phone Remote</button>
+          </div>
+        </div>
+      `,
+      `<button class="btn" onclick="closeModal()">Close</button>`
+    );
+    return;
+  }
+
+  openModal(
+    `📡 Active Session — Room ${_partyHost.code}`,
+    `Scan with any phone on your Wi-Fi • Connected guests: ${_partyHost.guestCount}`,
+    `
+      <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap;justify-content:center;">
+        <img src="${esc(_partyHost.qrUrl)}" alt="Session QR" style="width:190px;height:190px;border-radius:12px;background:#fff;padding:6px;" />
+        <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:10px;">
+          <div>
+            <div class="muted" style="font-size:0.76rem;">Share URL</div>
+            <div style="display:flex;gap:6px;margin-top:4px;">
+              <input type="text" readonly value="${esc(_partyHost.shareUrl)}" style="flex:1;" onclick="this.select()" />
+              <button class="btn btn-sm" onclick="navigator.clipboard?.writeText(${jsStr(_partyHost.shareUrl)});toast('Link copied!','success')">Copy</button>
+            </div>
+          </div>
+          <div>
+            <div class="muted" style="font-size:0.76rem;margin-bottom:5px;">Guest Permissions (Live Switch)</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-sm ${_partyHost.mode === "radio" ? "btn-primary" : ""}" onclick="setWebPartyMode('radio')">&#128251; Radio</button>
+              <button class="btn btn-sm ${_partyHost.mode === "jukebox" ? "btn-primary" : ""}" onclick="setWebPartyMode('jukebox')">&#127925; Jukebox</button>
+              <button class="btn btn-sm ${_partyHost.mode === "session" ? "btn-primary" : ""}" onclick="setWebPartyMode('session')">&#128241; Session Remote</button>
+            </div>
+          </div>
+          <div class="muted" style="font-size:0.8rem;">Connected guests: <strong id="party-guest-count">${_partyHost.guestCount}</strong></div>
+        </div>
+      </div>
+    `,
+    `
+      <button class="btn btn-danger" onclick="endWebPartySession()">End Session</button>
+      <button class="btn" onclick="closeModal()">Keep Running in Background</button>
+    `
+  );
+}
+
+// Initialize Fullscreen Interactive Player Skins & Club Visualizers on Web UI
+let _webVisFreqBuf = null;
+let _webVisTimeBuf = null;
+if (window.DeckarrVisualizer) {
+  window.DeckarrVisualizer.init({
+    toast,
+    getNowPlaying() {
+      const tr = playerState.queue[playerState.index] || null;
+      const audio = _getAudioEl();
+      const coverUrl = tr
+        ? (tr.cover_url || (tr.file_path ? `/api/audio/artwork?path=${encodeURIComponent(tr.file_path)}` : ""))
+        : "";
+      return {
+        title: tr ? (tr.title || tr.label || "") : "Geen track actief",
+        artist: tr ? (tr.artist || "") : "",
+        coverUrl,
+        bpm: playerState.bpm || tr?.bpm || null,
+        camelotKey: playerState.camelotKey || tr?.camelot_key || "",
+        energyScore: playerState.energyScore ?? tr?.energy_score ?? null,
+        playing: Boolean(audio && !audio.paused && audio.src),
+        positionSec: audio ? Number(audio.currentTime) || 0 : 0,
+        durationSec: audio && Number.isFinite(audio.duration) ? audio.duration : 0,
+      };
+    },
+    getAudioData() {
+      const an = window.CompilarrEngine?.analyser;
+      if (!an) return {};
+      if (!_webVisFreqBuf || _webVisFreqBuf.length !== an.frequencyBinCount) {
+        _webVisFreqBuf = new Uint8Array(an.frequencyBinCount);
+        _webVisTimeBuf = new Uint8Array(an.fftSize);
+      }
+      an.getByteFrequencyData(_webVisFreqBuf);
+      an.getByteTimeDomainData(_webVisTimeBuf);
+      let sumSq = 0;
+      for (let i = 0; i < _webVisTimeBuf.length; i++) {
+        const v = (_webVisTimeBuf[i] - 128) / 128;
+        sumSq += v * v;
+      }
+      const rms = Math.min(1, Math.sqrt(sumSq / _webVisTimeBuf.length) * 2.5);
+      let bass = 0;
+      for (let i = 0; i < 8; i++) bass += _webVisFreqBuf[i] / 255;
+      bass /= 8;
+      return { levelL: rms, levelR: Math.min(1, rms * 0.97 + bass * 0.05), bass, bins: _webVisFreqBuf };
+    },
+    togglePlay() {
+      document.getElementById("player-play-btn")?.click();
+    },
+    seek(sec) {
+      const audio = _getAudioEl();
+      if (audio && Number.isFinite(audio.duration) && audio.duration > 0) {
+        audio.currentTime = Math.max(0, Math.min(audio.duration, sec));
+      }
+    },
+    next() {
+      document.getElementById("player-next-btn")?.click();
+    },
+    prev() {
+      document.getElementById("player-prev-btn")?.click();
+    },
+    mixNow() {
+      triggerDjMixNow();
+    },
+  });
+}
+
 /* --- Boot --- */
 
 document.getElementById("nav-menu").addEventListener("click", (e) => {

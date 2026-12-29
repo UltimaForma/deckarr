@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Deckarr Party Session &amp; Remote</title>
+  <meta name="theme-color" content="#090e1a" />
+  <style>
+    :root {
+      --bg: #090e1a;
+      --surface: #121c30;
+      --surface-2: #1a2844;
+      --border: #25385c;
+      --text: #e8f1ff;
+      --muted: #8aa3c7;
+      --accent: #00d4ff;
+      --accent2: #3b82f6;
+      --purple: #a78bfa;
+      --success: #34d399;
+      --warn: #fbbf24;
+      --danger: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at top, #132240 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      min-height: 100vh;
+      padding: 14px 14px 40px;
+    }
+    .wrap { max-width: 560px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+    .hdr {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 10px 14px;
+    }
+    .brand { font-weight: 800; font-size: 1rem; letter-spacing: 0.02em; color: var(--accent); }
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
+      font-size: 0.72rem; font-weight: 700; background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+    }
+    .pill.accent { color: var(--accent); border-color: rgba(0,212,255,0.45); background: rgba(0,212,255,0.12); }
+    .pill.ok { color: var(--success); border-color: rgba(52,211,153,0.45); background: rgba(52,211,153,0.12); }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 15px;
+    }
+    .now-card { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; }
+    .cover {
+      width: 170px; height: 170px; border-radius: 14px; object-fit: cover;
+      background: var(--surface-2); border: 1px solid var(--border); box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+    }
+    .title { font-weight: 800; font-size: 1.08rem; line-height: 1.25; }
+    .artist { color: var(--muted); font-size: 0.88rem; }
+    .badges { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+    .prog-wrap { width: 100%; display: flex; align-items: center; gap: 8px; font-family: monospace; font-size: 0.75rem; color: var(--muted); }
+    .prog-bar {
+      flex: 1; height: 8px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; cursor: pointer;
+    }
+    .prog-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--accent2)); }
+    .remote-row { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
+    .rbtn {
+      height: 44px; min-width: 44px; padding: 0 14px; border-radius: 12px;
+      border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+      font-size: 1rem; font-weight: 700; cursor: pointer;
+    }
+    .rbtn.primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #06101d; border: none; min-width: 62px; }
+    .rbtn:active { transform: scale(0.96); }
+    .vol-row { width: 100%; display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+    .vol-row input { flex: 1; accent-color: var(--accent); }
+    .search-row { display: flex; gap: 8px; margin-bottom: 10px; }
+    .inp {
+      flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 12px; font-size: 0.9rem; outline: none;
+    }
+    .inp:focus { border-color: var(--accent); }
+    .list { display: flex; flex-direction: column; gap: 7px; }
+    .row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 9px 11px; border-radius: 11px; background: var(--surface-2); border: 1px solid var(--border);
+    }
+    .row-main { min-width: 0; flex: 1; }
+    .row-title { font-weight: 600; font-size: 0.86rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .row-sub { font-size: 0.73rem; color: var(--muted); margin-top: 2px; }
+    .mini-btn {
+      padding: 6px 10px; border-radius: 8px; border: 1px solid rgba(0,212,255,0.45);
+      background: rgba(0,212,255,0.14); color: var(--accent); font-weight: 700; font-size: 0.75rem; cursor: pointer; flex-shrink: 0;
+    }
+    .mini-btn:disabled { opacity: 0.5; }
+    .hidden { display: none !important; }
+    .toast {
+      position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+      background: #172540; border: 1px solid var(--accent); color: var(--text);
+      padding: 9px 16px; border-radius: 999px; font-size: 0.82rem; font-weight: 600;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.5); z-index: 99;
+    }
+    h3 { margin: 0 0 10px; font-size: 0.92rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <div>
+        <div class="brand">&#127911; Deckarr Session</div>
+        <div style="font-size:0.75rem;color:var(--muted);" id="host-lbl">Verbinden...</div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <span class="pill accent" id="code-pill">----</span>
+        <span class="pill ok" id="mode-pill">...</span>
+        <span class="pill" id="guest-pill">0</span>
+      </div>
+    </div>
+
+    <div class="card now-card">
+      <img id="now-cover" class="cover hidden" alt="" />
+      <div class="title" id="now-title">Wachten op host...</div>
+      <div class="artist" id="now-artist"></div>
+      <div class="badges" id="now-badges"></div>
+      <div class="prog-wrap">
+        <span id="t-cur">0:00</span>
+        <div class="prog-bar" id="prog-bar"><div class="prog-fill" id="prog-fill"></div></div>
+        <span id="t-tot">0:00</span>
+      </div>
+      <div class="remote-row hidden" id="remote-controls">
+        <button class="rbtn" onclick="sendCmd('prev')" title="Previous">&#9198;</button>
+        <button class="rbtn primary" id="btn-play" onclick="sendCmd('toggle')">&#9654;</button>
+        <button class="rbtn" onclick="sendCmd('next')" title="Next">&#9197;</button>
+        <button class="rbtn" onclick="sendCmd('mix_now')">&#127899; Mix Now</button>
+      </div>
+      <div class="vol-row hidden" id="remote-vol-row">
+        <span>&#128266;</span>
+        <input type="range" id="vol-sl" min="0" max="1" step="0.02" value="0.9" />
+      </div>
+    </div>
+
+    <div class="card hidden" id="jukebox-card">
+      <h3>&#127925; Verzoeknummer Aanvragen (Fair Jukebox)</h3>
+      <div class="search-row">
+        <input class="inp" id="guest-name" placeholder="Jouw naam" style="max-width:125px;" />
+        <input class="inp" id="search-q" placeholder="Zoek artiest of titel..." />
+        <button class="mini-btn" onclick="runSearch()">Zoek</button>
+      </div>
+      <div class="list" id="search-results">
+        <div style="color:var(--muted);font-size:0.82rem;text-align:center;padding:8px;">Zoek een track uit de Deckarr-bibliotheek om aan te vragen!</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>&#128220; Up Next</h3>
+      <div class="list" id="queue-list">
+        <div style="color:var(--muted);font-size:0.82rem;text-align:center;padding:8px;">Wachtrij wordt geladen...</div>
+      </div>
+    </div>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+
+  <script>
+    const code = (location.pathname.split("/").pop() || "").toUpperCase();
+    document.getElementById("code-pill").textContent = code || "----";
+
+    const guestIdKey = "deckarr_guest_id";
+    let guestId = localStorage.getItem(guestIdKey);
+    if (!guestId) {
+      guestId = "g_" + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem(guestIdKey, guestId);
+    }
+    const nameInput = document.getElementById("guest-name");
+    nameInput.value = localStorage.getItem("deckarr_guest_name") || "Guest";
+    nameInput.onchange = () => localStorage.setItem("deckarr_guest_name", nameInput.value.trim() || "Guest");
+
+    let curSession = null;
+    let lastStateTs = performance.now();
+    let ws = null;
+
+    function fmt(sec) {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      return `${Math.floor(s / 60)}:${(s % 60 < 10 ? "0" : "")}${s % 60}`;
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.remove("hidden");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add("hidden"), 3000);
+    }
+
+    function renderSession(sess) {
+      curSession = sess;
+      lastStateTs = performance.now();
+      const modeMap = { radio: "📻 Radio", jukebox: "🎵 Jukebox", session: "📱 Remote" };
+      document.getElementById("host-lbl").textContent = sess.host_connected ? `Host: ${sess.host_name}` : `${sess.host_name} (wacht op host)`;
+      document.getElementById("mode-pill").textContent = modeMap[sess.mode] || sess.mode;
+      document.getElementById("guest-pill").textContent = `👥 ${sess.guest_count || 0}`;
+
+      const st = sess.state || {};
+      const cov = document.getElementById("now-cover");
+      if (st.cover_url) {
+        cov.src = st.cover_url;
+        cov.classList.remove("hidden");
+      } else {
+        cov.classList.add("hidden");
+      }
+      document.getElementById("now-title").textContent = st.title || st.label || "Geen track actief";
+      document.getElementById("now-artist").textContent = st.artist || "";
+
+      const badges = [];
+      if (st.bpm) badges.push(`<span class="pill accent">${Math.round(st.bpm)} BPM</span>`);
+      if (st.camelot_key) badges.push(`<span class="pill" style="color:var(--purple);">${esc(st.camelot_key)}</span>`);
+      if (st.energy_score) badges.push(`<span class="pill" style="color:var(--warn);">⚡ E${st.energy_score}</span>`);
+      if (st.transition_status) badges.push(`<span class="pill ok">${esc(st.transition_status)}</span>`);
+      document.getElementById("now-badges").innerHTML = badges.join("");
+
+      document.getElementById("t-cur").textContent = fmt(st.position_sec);
+      document.getElementById("t-tot").textContent = fmt(st.duration_sec);
+      const pct = st.duration_sec > 0 ? Math.min(100, Math.max(0, (st.position_sec / st.duration_sec) * 100)) : 0;
+      document.getElementById("prog-fill").style.width = pct.toFixed(1) + "%";
+
+      const isSession = sess.mode === "session";
+      document.getElementById("remote-controls").classList.toggle("hidden", !isSession);
+      document.getElementById("remote-vol-row").classList.toggle("hidden", !isSession);
+      document.getElementById("btn-play").innerHTML = st.playing ? "&#10074;&#10074;" : "&#9654;";
+      if (typeof st.volume === "number" && document.activeElement !== document.getElementById("vol-sl")) {
+        document.getElementById("vol-sl").value = String(st.volume);
+      }
+
+      document.getElementById("jukebox-card").classList.toggle("hidden", sess.mode === "radio");
+
+      const up = Array.isArray(st.up_next) ? st.up_next : [];
+      const qEl = document.getElementById("queue-list");
+      if (!up.length) {
+        qEl.innerHTML = `<div style="color:var(--muted);font-size:0.82rem;text-align:center;padding:8px;">Nog geen aankomende tracks.</div>`;
+      } else {
+        qEl.innerHTML = up.map((t, i) => `
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">${i + 1}. ${esc(t.label || t.title || "")}</div>
+              <div class="row-sub">${t.bpm ? `${Math.round(t.bpm)} BPM ` : ""}${t.camelot_key ? `• ${esc(t.camelot_key)} ` : ""}${t.match_reason ? `• ${esc(t.match_reason)}` : ""}</div>
+            </div>
+            ${isSession && typeof t.queue_index === "number" ? `<button class="mini-btn" onclick="sendCmd('play_queue_idx', ${t.queue_index})">&#9654;</button>` : ""}
+          </div>
+        `).join("");
+      }
+    }
+
+    async function sendCmd(command, value = null) {
+      try {
+        const resp = await fetch(`/api/sessions/${code}/command`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ guest_name: nameInput.value.trim() || "Remote", command, value }),
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          return showToast(err.detail || "Commando geweigerd");
+        }
+      } catch (_) {
+        showToast("Verbinding verbroken");
+      }
+    }
+
+    document.getElementById("vol-sl").oninput = (e) => sendCmd("volume", parseFloat(e.target.value));
+    document.getElementById("prog-bar").onclick = (e) => {
+      if (!curSession || curSession.mode !== "session") return;
+      const dur = curSession.state?.duration_sec || 0;
+      if (dur <= 0) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      sendCmd("seek", ratio * dur);
+    };
+
+    let lastSearchResults = [];
+    async function runSearch() {
+      const q = document.getElementById("search-q").value.trim();
+      const box = document.getElementById("search-results");
+      box.innerHTML = `<div style="color:var(--muted);font-size:0.82rem;text-align:center;padding:8px;">Zoeken...</div>`;
+      try {
+        const resp = await fetch(`/api/sessions/${code}/search?q=${encodeURIComponent(q)}`);
+        const data = await resp.json();
+        lastSearchResults = data.tracks || [];
+        if (!lastSearchResults.length) {
+          box.innerHTML = `<div style="color:var(--muted);font-size:0.82rem;text-align:center;padding:8px;">Geen tracks gevonden.</div>`;
+          return;
+        }
+        box.innerHTML = lastSearchResults.map((t, i) => `
+          <div class="row">
+            <div class="row-main">
+              <div class="row-title">${esc(t.label)}</div>
+              <div class="row-sub">${t.bpm ? `${Math.round(t.bpm)} BPM ` : ""}${t.camelot_key ? `• ${esc(t.camelot_key)} ` : ""}${t.format ? `• ${esc(t.format)}` : ""}</div>
+            </div>
+            <button class="mini-btn" id="req-btn-${i}" onclick="requestTrack(${i})">+ Request</button>
+          </div>
+        `).join("");
+      } catch (_) {
+        box.innerHTML = `<div style="color:var(--danger);font-size:0.82rem;text-align:center;padding:8px;">Zoeken mislukt.</div>`;
+      }
+    }
+    document.getElementById("search-q").onkeydown = (e) => { if (e.key === "Enter") runSearch(); };
+
+    async function requestTrack(i) {
+      const tr = lastSearchResults[i];
+      if (!tr) return;
+      const btn = document.getElementById(`req-btn-${i}`);
+      if (btn) { btn.disabled = true; btn.textContent = "..."; }
+      try {
+        const resp = await fetch(`/api/sessions/${code}/request`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            guest_id: guestId,
+            guest_name: nameInput.value.trim() || "Guest",
+            file_path: tr.file_path,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          showToast(data.detail || "Aanvraag mislukt");
+          if (btn) { btn.disabled = false; btn.textContent = "+ Request"; }
+          return;
+        }
+        if (btn) btn.textContent = `✓ #${data.position}`;
+        showToast(`🎵 Aangevraagd (plek #${data.position} in Jukebox)!`);
+      } catch (_) {
+        if (btn) { btn.disabled = false; btn.textContent = "+ Request"; }
+      }
+    }
+
+    function connectWs() {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const gname = encodeURIComponent(nameInput.value.trim() || "Guest");
+      ws = new WebSocket(`${proto}//${location.host}/ws/sessions/${code}?role=guest&name=${gname}`);
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.kind === "session_state" && msg.session) renderSession(msg.session);
+          else if (msg.kind === "session_ended") {
+            showToast("Sessie is beëindigd door de host.");
+            document.getElementById("host-lbl").textContent = "Sessie beëindigd";
+          }
+        } catch (_) {}
+      };
+      ws.onclose = () => {
+        setTimeout(connectWs, 2500);
+      };
+    }
+
+    // Smooth 1s progress interpolation between host ticks
+    setInterval(() => {
+      if (!curSession?.state?.playing) return;
+      const dur = curSession.state.duration_sec || 0;
+      if (dur <= 0) return;
+      const dt = (performance.now() - lastStateTs) / 1000;
+      const pos = Math.min(dur, (curSession.state.position_sec || 0) + dt);
+      document.getElementById("t-cur").textContent = fmt(pos);
+      document.getElementById("prog-fill").style.width = ((pos / dur) * 100).toFixed(1) + "%";
+    }, 500);
+
+    fetch(`/api/sessions/${code}`).then((r) => r.json()).then((d) => {
+      if (d.session) renderSession(d.session);
+    }).catch(() => {});
+    connectWs();
+  </script>
+</body>
+</html>

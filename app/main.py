@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from app import __version__
 from app.config import config
 from app.database import db_session, init_db
-from app.routers import activity, dj_sets, filesystem, loose_tracks, releases, series, settings
+from app.routers import activity, dj_sets, filesystem, loose_tracks, releases, series, sessions, settings
 from app.services.audio_analyzer import backfill_missing_energy_scores
 from app.services.log_buffer import setup_deckarr_logging
 from app.services.loose_tracks import relink_orphaned_analysis_cache
@@ -63,6 +63,7 @@ app.include_router(series.router)
 app.include_router(releases.router)
 app.include_router(loose_tracks.router)
 app.include_router(dj_sets.router)
+app.include_router(sessions.router)
 app.include_router(activity.router)
 app.include_router(settings.router)
 app.include_router(filesystem.router)

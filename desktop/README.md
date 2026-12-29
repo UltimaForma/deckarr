@@ -11,6 +11,7 @@ Lightweight native Windows player (Tauri v2 + Rust) for your **Deckarr Server** 
 - **Native USB-MIDI Controller Support (WinMM + MIDI Learn):** Built-in plug-and-play **Pioneer/AlphaTheta DDJ-FLX4** 14-bit mapping with bidirectional LED & VU meter feedback, automatic USB hot-plug reconnect, JSON custom profiles, and live **MIDI Learn**.
 - **Offline Mode & "Keep Played Music" Smart Cache:** Configurable GB disk cache automatically stores played tracks + AI TrackSense analysis locally, with 1-click **Pin Offline** for entire Smart Crates, albums, and DJ Sets plus a full offline library browser.
 - **Client-Side EBU R128 Loudness & Peak Fallback:** Automatically measures integrated LUFS ReplayGain, 4× True-Peak, and waveform peaks in Rust during Symphonia decoding whenever a track hasn't been analyzed on the server yet.
+- **Phone Remote, Party Sessions & Interactive Visualizers:** Host a LAN Party Session (`Radio` / `Fair Jukebox` / `Phone Remote` via QR code) straight from your Windows WASAPI player, and press `V` for fullscreen interactive **Vinyl / CDJ Platter**, **Analog Studio VU / Cassette**, and **Club Spectrum** visualizers (including **Live Audio Input**).
 - **Windows Integration:** Native taskbar icon, System Tray background playback, and hardware media keys via Windows SMTC.
 
 ## Building on Windows

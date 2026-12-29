@@ -59,6 +59,7 @@
     offlineSearch: "",
     offlineFilter: "all",
     pinPollTimer: null,
+    partyHost: { code: "", hostToken: "", mode: "session", shareUrl: "", qrUrl: "", guestCount: 0, ws: null, pushTimer: null },
     audioSettings: null,
     engineSnap: null,
     queue: [],
@@ -3328,6 +3329,62 @@
         if (window.DeckarrDJ) window.DeckarrDJ.toggle();
       };
     }
+    const visBtn = document.getElementById("btn-vis-skins");
+    if (visBtn) {
+      visBtn.onclick = () => {
+        if (window.DeckarrVisualizer) window.DeckarrVisualizer.toggle();
+      };
+    }
+    const partyBtn = document.getElementById("btn-party-remote");
+    if (partyBtn) {
+      partyBtn.onclick = () => openDesktopPartyRemoteModal();
+    }
+
+    // Wire Fullscreen Interactive Player Skins & Club Visualizers (Desktop WASAPI telemetry + Live Audio Input)
+    if (window.DeckarrVisualizer) {
+      window.DeckarrVisualizer.init({
+        toast,
+        getNowPlaying() {
+          const tr = appState.queue[appState.queueIndex] || null;
+          const snap = appState.engineSnap;
+          const coverUrl = tr
+            ? (tr.cover_url ? serverAbsUrl(tr.cover_url) : serverAbsUrl(`/api/audio/artwork?path=${encodeURIComponent(tr.file_path)}`))
+            : "";
+          return {
+            title: tr ? (tr.title || tr.label || "") : "Geen track actief",
+            artist: tr ? (tr.artist || "") : "",
+            coverUrl,
+            bpm: appState.activeAnalysis?.bpm || tr?.bpm || null,
+            camelotKey: appState.activeAnalysis?.camelot_key || tr?.camelot_key || "",
+            energyScore: appState.activeAnalysis?.energy_score ?? tr?.energy_score ?? null,
+            playing: Boolean(snap && snap.playing),
+            positionSec: snap ? snap.position_sec || 0 : 0,
+            durationSec: snap ? snap.duration_sec || 0 : 0,
+          };
+        },
+        getAudioData() {
+          const snap = appState.engineSnap;
+          if (!snap) return { levelL: 0, levelR: 0 };
+          const dbToNorm = (db) => Math.max(0, Math.min(1, ((Number(db) || -60) + 52) / 52));
+          return {
+            levelL: dbToNorm(snap.peak_l_db),
+            levelR: dbToNorm(snap.peak_r_db),
+          };
+        },
+        async togglePlay() {
+          if (invoke) await invoke("toggle_play_pause");
+        },
+        async seek(sec) {
+          if (invoke) await invoke("seek_active", { sec });
+        },
+        next: nextTrack,
+        prev: prevTrack,
+        async mixNow() {
+          await syncAudioSettings({ mode: "automix" });
+          if (invoke) await invoke("trigger_mix_now");
+        },
+      });
+    }
     if (window.DeckarrDJ) {
       window.DeckarrDJ.init({
         openAudioSettings: () => switchView("audio"),
@@ -3565,6 +3622,218 @@
       updateServerStatusUI();
       renderCurrentView();
     }
+  }
+
+  // === Desktop Party Session & Phone Remote Host ===
+  function buildDesktopHostSessionState() {
+    const tr = appState.queue[appState.queueIndex] || null;
+    const snap = appState.engineSnap;
+    const upNext = appState.queue.slice(appState.queueIndex + 1, appState.queueIndex + 16).map((t, off) => ({
+      label: t.label || `${t.artist || ""} — ${t.title || ""}`,
+      bpm: t.bpm || null,
+      camelot_key: t.camelot_key || "",
+      match_reason: t.match_reason || "",
+      queue_index: appState.queueIndex + 1 + off,
+    }));
+    const coverUrl = tr
+      ? (tr.cover_url || (tr.file_path ? `/api/audio/artwork?path=${encodeURIComponent(tr.file_path)}` : ""))
+      : "";
+    return {
+      playing: Boolean(snap && snap.playing),
+      position_sec: snap ? snap.position_sec || 0 : 0,
+      duration_sec: snap ? snap.duration_sec || 0 : 0,
+      title: tr ? (tr.title || tr.label || "") : "Geen track actief",
+      artist: tr ? (tr.artist || "") : "",
+      label: tr ? (tr.label || "") : "",
+      cover_url: coverUrl,
+      bpm: appState.activeAnalysis?.bpm || tr?.bpm || null,
+      camelot_key: appState.activeAnalysis?.camelot_key || tr?.camelot_key || "",
+      energy_score: appState.activeAnalysis?.energy_score ?? tr?.energy_score ?? null,
+      volume: appState.audioSettings?.volume ?? 0.9,
+      transition_status: snap?.transition_status || "",
+      up_next: upNext,
+    };
+  }
+
+  function updateDesktopPartyBtn() {
+    const btn = document.getElementById("btn-party-remote");
+    if (!btn) return;
+    const ph = appState.partyHost;
+    if (ph.code) {
+      btn.classList.add("active");
+      btn.innerHTML = `&#128225; ${ph.code} (${ph.guestCount})`;
+    } else {
+      btn.classList.remove("active");
+      btn.innerHTML = `&#128225; Remote`;
+    }
+  }
+
+  function connectDesktopPartyWs() {
+    const ph = appState.partyHost;
+    if (!ph.code || !ph.hostToken || !appState.serverUrl) return;
+    if (ph.ws) { try { ph.ws.close(); } catch (_) {} }
+    const wsBase = appState.serverUrl.replace(/^http/i, "ws");
+    const ws = new WebSocket(`${wsBase}/ws/sessions/${ph.code}?role=host&token=${encodeURIComponent(ph.hostToken)}`);
+    ph.ws = ws;
+    const pushNow = () => {
+      if (ws.readyState === WebSocket.OPEN) {
+        try { ws.send(JSON.stringify({ kind: "state_update", state: buildDesktopHostSessionState() })); } catch (_) {}
+      }
+    };
+    ws.onopen = () => {
+      pushNow();
+      if (ph.pushTimer) clearInterval(ph.pushTimer);
+      ph.pushTimer = setInterval(pushNow, 1000);
+    };
+    ws.onmessage = async (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.kind === "session_state" && msg.session) {
+          ph.guestCount = msg.session.guest_count || 0;
+          ph.mode = msg.session.mode || ph.mode;
+          updateDesktopPartyBtn();
+        } else if (msg.kind === "host_command") {
+          const cmd = msg.command;
+          if (cmd === "jukebox_add" && msg.track?.file_path) {
+            const slot = Math.max(0, Number(msg.fair_slot) || 0);
+            const insertAt = Math.min(appState.queue.length, Math.max(0, appState.queueIndex + 1 + slot));
+            if (!appState.queue.length || appState.queueIndex < 0) {
+              await playQueue([msg.track], 0);
+            } else {
+              appState.queue.splice(insertAt, 0, msg.track);
+              if (insertAt === appState.queueIndex + 1) preloadNextTrackForEngine(appState.queueIndex);
+              updateQueueBadges();
+              if (appState.activeView === "queue") renderCurrentView();
+            }
+            toast(`🎉 ${msg.guest_name || "Guest"} vroeg aan: ${msg.track.label}`, "success");
+            if (ws.readyState === WebSocket.OPEN && msg.request_id) {
+              ws.send(JSON.stringify({ kind: "request_dispatched", request_id: msg.request_id }));
+            }
+          } else if (cmd === "toggle" && invoke) await invoke("toggle_play_pause");
+          else if (cmd === "play" && invoke) await invoke("set_playing", { playing: true });
+          else if (cmd === "pause" && invoke) await invoke("set_playing", { playing: false });
+          else if (cmd === "next") await nextTrack();
+          else if (cmd === "prev") await prevTrack();
+          else if (cmd === "mix_now" && invoke) {
+            await syncAudioSettings({ mode: "automix" });
+            await invoke("trigger_mix_now");
+          } else if (cmd === "seek" && typeof msg.value === "number" && invoke) {
+            await invoke("seek_active", { sec: msg.value });
+          } else if (cmd === "volume" && typeof msg.value === "number") {
+            const v = Math.max(0, Math.min(1, msg.value));
+            const sl = document.getElementById("vol-slider");
+            if (sl) sl.value = String(v);
+            await syncAudioSettings({ volume: v, muted: v === 0 });
+          } else if (cmd === "play_queue_idx" && typeof msg.value === "number") {
+            if (msg.value >= 0 && msg.value < appState.queue.length) await loadQueueIndex(msg.value);
+          }
+          setTimeout(pushNow, 150);
+        }
+      } catch (_) {}
+    };
+    ws.onclose = () => {
+      if (ph.pushTimer) { clearInterval(ph.pushTimer); ph.pushTimer = null; }
+      if (ph.code) setTimeout(connectDesktopPartyWs, 2500);
+    };
+  }
+
+  async function openDesktopPartyRemoteModal() {
+    if (!appState.serverConnected) {
+      return toast("Verbind eerst met je Deckarr-server voor Phone Remote / Party Sessions.", "error");
+    }
+    let modal = document.getElementById("desktop-party-modal");
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = "desktop-party-modal";
+      modal.style.cssText = "position:fixed;inset:0;z-index:2100;background:rgba(4,7,14,0.82);display:flex;align-items:center;justify-content:center;padding:18px;";
+      modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+      document.body.appendChild(modal);
+    }
+
+    const ph = appState.partyHost;
+    if (!ph.code) {
+      modal.innerHTML = `
+        <div class="panel" style="max-width:520px;width:100%;margin:0;">
+          <h2>&#128225; Desktop Phone Remote &amp; Party Session</h2>
+          <p class="muted small">Bedien je Windows WASAPI speler vanaf je telefoon op de bank (Session Remote) of host een feestje met eerlijke Jukebox-rotatie!</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
+            <button class="btn btn-primary" data-dp-start="session">&#128241; Start Phone Remote</button>
+            <button class="btn" data-dp-start="jukebox">&#127925; Start Jukebox</button>
+            <button class="btn" data-dp-start="radio">&#128251; Start Radio</button>
+            <button class="btn" id="dp-close">Sluit</button>
+          </div>
+        </div>
+      `;
+      modal.querySelector("#dp-close").onclick = () => modal.remove();
+      modal.querySelectorAll("[data-dp-start]").forEach((btn) => {
+        btn.onclick = async () => {
+          try {
+            const res = await api("/api/sessions", {
+              method: "POST",
+              body: { host_name: "Deckarr Desktop (WASAPI)", mode: btn.dataset.dpStart },
+            });
+            ph.code = res.code;
+            ph.hostToken = res.host_token;
+            ph.mode = res.mode;
+            ph.shareUrl = `${appState.serverUrl}/session/${res.code}`;
+            ph.qrUrl = serverAbsUrl(`/api/sessions/${res.code}/qr.svg?url=${encodeURIComponent(ph.shareUrl)}`);
+            ph.guestCount = 0;
+            updateDesktopPartyBtn();
+            connectDesktopPartyWs();
+            openDesktopPartyRemoteModal();
+          } catch (err) {
+            toast(`Sessie fout: ${err}`, "error");
+          }
+        };
+      });
+      return;
+    }
+
+    modal.innerHTML = `
+      <div class="panel" style="max-width:540px;width:100%;margin:0;">
+        <h2>&#128225; Actieve Sessie — Room ${esc(ph.code)}</h2>
+        <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:10px;">
+          <img src="${esc(ph.qrUrl)}" style="width:170px;height:170px;border-radius:10px;background:#fff;padding:5px;" alt="QR" />
+          <div style="flex:1;min-width:210px;display:flex;flex-direction:column;gap:8px;">
+            <div class="muted small">Scan met je telefooncamera:</div>
+            <input class="input" readonly value="${esc(ph.shareUrl)}" onclick="this.select()" />
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-sm ${ph.mode === "radio" ? "btn-primary" : ""}" data-dp-mode="radio">&#128251; Radio</button>
+              <button class="btn btn-sm ${ph.mode === "jukebox" ? "btn-primary" : ""}" data-dp-mode="jukebox">&#127925; Jukebox</button>
+              <button class="btn btn-sm ${ph.mode === "session" ? "btn-primary" : ""}" data-dp-mode="session">&#128241; Remote</button>
+            </div>
+            <div class="muted small">Verbonden gasten: <strong>${ph.guestCount}</strong></div>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;margin-top:14px;">
+          <button class="btn" id="dp-end" style="border-color:rgba(248,113,113,0.5);color:var(--danger);">Beëindig Sessie</button>
+          <button class="btn btn-primary" id="dp-close">Sluit (blijft actief)</button>
+        </div>
+      </div>
+    `;
+    modal.querySelector("#dp-close").onclick = () => modal.remove();
+    modal.querySelectorAll("[data-dp-mode]").forEach((btn) => {
+      btn.onclick = async () => {
+        await api(`/api/sessions/${ph.code}/mode`, {
+          method: "PUT",
+          body: { host_token: ph.hostToken, mode: btn.dataset.dpMode },
+        });
+        ph.mode = btn.dataset.dpMode;
+        openDesktopPartyRemoteModal();
+      };
+    });
+    modal.querySelector("#dp-end").onclick = async () => {
+      const code = ph.code;
+      const tok = ph.hostToken;
+      ph.code = "";
+      ph.hostToken = "";
+      if (ph.pushTimer) clearInterval(ph.pushTimer);
+      if (ph.ws) { try { ph.ws.close(); } catch (_) {} ph.ws = null; }
+      updateDesktopPartyBtn();
+      await api(`/api/sessions/${code}?host_token=${encodeURIComponent(tok)}`, { method: "DELETE" }).catch(() => {});
+      modal.remove();
+      toast("Sessie beëindigd.", "info");
+    };
   }
 
   init();

@@ -2,10 +2,15 @@
 
 ## Upcoming Features (To-Do)
 
-### ✨ Next-Gen Player, Offline & Social Sessions (Plexamp v5-Inspired)
-- [ ] **Local Party Sessions & Phone Remote (Radio / Jukebox / Session):** Share an active Deckarr playback session over LAN via link or QR code (WebSockets) with 3 guest permission modes: **Radio** (read-only Now Playing + Up Next), **Jukebox** (fair rotating guest track requests auto-mixed by Auto-DJ), and **Session / Remote** (full collaborative playback & queue control — doubles as a phone remote for the Windows Desktop Player).
-- [ ] **Interactive Player Skins & Fullscreen Club Visualizers (Web UI & Desktop):** Fullscreen Now Playing & Visualizer mode featuring interactive skins driven by the live audio engine — **Vinyl / CDJ Platter** (spinning deck + draggable tonearm/jog to pause or seek), **Analog Studio VU-Meter / Cassette** (live twitching VU needles), and audio-reactive **Club Visualizers** (bass/kick-pulse for a secondary screen or TV).
-- [ ] **Live Audio Input Visualizer:** Optional microphone / line-in / mixer input mode to drive Deckarr's fullscreen Club Visualizers in real time when playing external hardware, vinyl, or room audio.
+*All planned roadmap items through v2.20.0 are complete! New ideas can be added here.*
+
+## Completed in v2.20.0
+- [x] **Local Party Sessions & Phone Remote (`party_sessions.py`, `routers/sessions.py`, `session_guest.html`, `app.js`, `desktop/ui/app.js`, `requirements.txt`):**
+  - Added server-hosted WebSocket & REST Party Session hub (`POST /api/sessions`, `/ws/sessions/{code}`, `/session/{code}`, offline SVG QR code `/api/sessions/{code}/qr.svg` via `segno`) usable by both **Web UI** and **Windows Desktop Player** as Host.
+  - Supports 3 live-switchable modes: **Radio** (read-only Now Playing + Up Next), **Jukebox** (mobile library search + **Fair Round-Robin Queue Rotation** so every guest gets an equal turn, auto-mixed by Auto-DJ), and **Session / Phone Remote** (full playback, Mix Now, seek, volume, and queue control from any phone on LAN).
+- [x] **Interactive Player Skins, Fullscreen Club Visualizers & Live Audio Input (`app/static/visualizer.js`, `desktop/ui/visualizer.js`, `app.js`, `desktop/ui/app.js`):**
+  - Added 1-click **`✨ Skins`** (hotkey `V`) fullscreen mode in both Web UI and Desktop Player with 3 live audio-reactive skins: **💿 Vinyl / CDJ Platter** (spinning 33⅓ RPM record with artwork label, interactive tonearm pause/play, and groove-drop seek), **📼 Analog Studio VU-Meter & Cassette** (dual warm-backlit `-20..+3 dB` VU needles + spinning spools), and **🌌 Club Spectrum & Kick Pulse** (radial & mirrored 64-band theme-adaptive FFT spectrum + bass-reactive shockwave).
+  - Added 1-click **🎙 Live Audio Input** toggle inside the Visualizer using Web Audio `getUserMedia` (mic / line-in / mixer) so visualizers & analog VU needles react in real time to external vinyl, hardware, or room audio.
 
 ## Completed in v2.19.0
 - [x] **Offline Mode & "Keep Played Music" Smart Cache (`desktop/src-tauri/src/cache.rs`, `desktop/src-tauri/src/audio/decoder.rs`, `desktop/src-tauri/src/audio/engine.rs`, `desktop/src-tauri/src/lib.rs`, `desktop/ui/`):**
