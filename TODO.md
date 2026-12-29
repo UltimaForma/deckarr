@@ -3,11 +3,16 @@
 ## Upcoming Features (To-Do)
 
 ### ✨ Next-Gen Player, Offline & Social Sessions (Plexamp v5-Inspired)
-- [ ] **Offline Mode & "Keep Played Music" Smart Cache (Desktop Player):** Local disk cache with configurable GB storage limit that automatically keeps recently played tracks plus 1-click **Pin for Offline** on entire **Smart Crates**, albums, and downloaded **DJ Sets**, backed by a full offline library browser and local queue builder so the Desktop Player & Dual-Deck DJ Console work seamlessly without a server connection.
-- [ ] **Client-Side Loudness & Fast Fallback Analysis in Rust (Desktop Player):** Compute integrated loudness (EBU R128 ReplayGain) and true-peak in memory during Symphonia decoding whenever a track hasn't been analyzed on the server yet, eliminating volume jumps on newly added tracks or fresh DJ sets.
 - [ ] **Local Party Sessions & Phone Remote (Radio / Jukebox / Session):** Share an active Deckarr playback session over LAN via link or QR code (WebSockets) with 3 guest permission modes: **Radio** (read-only Now Playing + Up Next), **Jukebox** (fair rotating guest track requests auto-mixed by Auto-DJ), and **Session / Remote** (full collaborative playback & queue control — doubles as a phone remote for the Windows Desktop Player).
 - [ ] **Interactive Player Skins & Fullscreen Club Visualizers (Web UI & Desktop):** Fullscreen Now Playing & Visualizer mode featuring interactive skins driven by the live audio engine — **Vinyl / CDJ Platter** (spinning deck + draggable tonearm/jog to pause or seek), **Analog Studio VU-Meter / Cassette** (live twitching VU needles), and audio-reactive **Club Visualizers** (bass/kick-pulse for a secondary screen or TV).
 - [ ] **Live Audio Input Visualizer:** Optional microphone / line-in / mixer input mode to drive Deckarr's fullscreen Club Visualizers in real time when playing external hardware, vinyl, or room audio.
+
+## Completed in v2.19.0
+- [x] **Offline Mode & "Keep Played Music" Smart Cache (`desktop/src-tauri/src/cache.rs`, `desktop/src-tauri/src/audio/decoder.rs`, `desktop/src-tauri/src/audio/engine.rs`, `desktop/src-tauri/src/lib.rs`, `desktop/ui/`):**
+  - Added a local SSD Smart Cache (`%LOCALAPPDATA%\Deckarr\OfflineCache\`) with configurable GB storage budget (`2–100 GB`), **Keep Played Music** automatic LRU caching (never evicts pinned tracks), local caching of `/api/audio/analyze` TrackSense JSON (segments, AI downbeats, BPM, Camelot Key & Cues), and background batch **Pin for Offline** jobs with live progress & cancel support.
+  - Added 1-click **`📌 Pin Offline`** buttons across **Loose Tracks / Smart Crates**, **Albums**, and **DJ Sets**, plus a dedicated **`💾 Offline & Cache`** view with Offline Mode toggle, Pinned vs Auto-Cache storage meter, Pinned Collection cards (*Play* / *Mix Offline* / *Unpin*), and a searchable Offline Library with `[A]`/`[B]` Dual-Deck DJ Mode loading.
+- [x] **Client-Side EBU R128 Loudness & Peak Fallback in Rust (`desktop/src-tauri/src/audio/decoder.rs`, `desktop/src-tauri/src/audio/engine.rs`):**
+  - Added fast single-pass ITU-R BS.1770-4 K-weighted dual-gate loudness (`LUFS`), `-14 LUFS` ReplayGain, 4× Catmull-Rom True-Peak (`dBTP`), and 480-bin waveform peak extraction directly inside Symphonia decoding whenever server analysis isn't present yet — eliminating volume jumps on newly added tracks, fresh DJ sets, and offline files.
 
 ## Completed in v2.18.0
 - [x] **SoundCloud / Mixcloud / YouTube DJ Sets & Radio Shows Downloader (`yt-dlp` + Auto `.cue`) (`requirements.txt`, `models.py`, `database.py`, `dj_sets.py`, `routers/dj_sets.py`, `scheduler.py`, `app.js`, `index.html`, `styles.css`, `desktop/ui/`):**

@@ -10,13 +10,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crossbeam_channel::{bounded, Sender};
 use parking_lot::Mutex;
 
-use super::decoder::{fetch_and_decode, DecodedTrack};
+use super::decoder::{fetch_and_decode_cached, DecodedTrack};
 use super::dsp::{db_to_linear, linear_to_db, DeckStripDsp, MasterDsp};
 use super::wasapi_out::{spawn_wasapi_stream, WasapiStreamHandle};
 use super::{
     AudioSettings, DeckSnapshot, DualBusFrame, EngineStateSnapshot, MixerSnapshot, OutputStatus,
     RecordingSummary, TrackMeta,
 };
+use crate::cache::OfflineCacheManager;
+
+fn apply_client_loudness_fallback(meta: &mut TrackMeta, decoded: &DecodedTrack) {
+    if meta.loudness_lufs.is_none() {
+        meta.loudness_lufs = decoded.client_loudness_lufs;
+    }
+    if meta.replaygain_db.is_none() {
+        meta.replaygain_db = decoded.client_replaygain_db;
+    }
+    if meta.true_peak_db.is_none() {
+        meta.true_peak_db = decoded.client_true_peak_db;
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum EngineNotification {
@@ -1971,6 +1984,7 @@ impl SharedState {
 pub struct NativeAudioEngine {
     state: Arc<Mutex<SharedState>>,
     output_status: Arc<Mutex<OutputStatus>>,
+    cache: Arc<OfflineCacheManager>,
     stream: Mutex<Option<WasapiStreamHandle>>,
     load_gen: Arc<AtomicU64>,
     preload_gen: Arc<AtomicU64>,
@@ -1978,12 +1992,13 @@ pub struct NativeAudioEngine {
 }
 
 impl NativeAudioEngine {
-    pub fn new() -> Self {
+    pub fn new(cache: Arc<OfflineCacheManager>) -> Self {
         let state = Arc::new(Mutex::new(SharedState::new(48_000)));
         let output_status = Arc::new(Mutex::new(OutputStatus::default()));
         let engine = Self {
             state,
             output_status,
+            cache,
             stream: Mutex::new(None),
             load_gen: Arc::new(AtomicU64::new(0)),
             preload_gen: Arc::new(AtomicU64::new(0)),
@@ -1991,6 +2006,16 @@ impl NativeAudioEngine {
         };
         let _ = engine.reopen_output(44_100);
         engine
+    }
+
+    pub fn get_deck_peaks(&self, deck_idx: usize) -> Vec<f32> {
+        let st = self.state.lock();
+        let idx = if deck_idx < 2 { deck_idx } else { st.active_idx };
+        st.decks[idx]
+            .track
+            .as_ref()
+            .map(|t| t.client_peaks.clone())
+            .unwrap_or_default()
     }
 
     pub fn set_notifier<F>(&self, cb: F)
@@ -2079,11 +2104,11 @@ impl NativeAudioEngine {
         let state = Arc::clone(&self.state);
         let load_gen = Arc::clone(&self.load_gen);
         let output_status = Arc::clone(&self.output_status);
-        let hint = meta.file_path.clone();
+        let cache = Arc::clone(&self.cache);
 
         // Spawn decoding on a background thread so UI stays 100% responsive
         thread::spawn(move || {
-            match fetch_and_decode(&url, &hint) {
+            match fetch_and_decode_cached(Some(&cache), &url, &meta) {
                 Ok(decoded) => {
                     if load_gen.load(Ordering::SeqCst) != gen {
                         return;
@@ -2092,10 +2117,12 @@ impl NativeAudioEngine {
                     let mut st = state.lock();
                     let a = st.active_idx;
                     // Preserve richer AI metadata if update_active_meta() already arrived while decoding!
-                    let final_meta = match st.active_pending_meta.take() {
+                    let mut final_meta = match st.active_pending_meta.take() {
                         Some(m) if m.file_path == meta.file_path => m,
                         _ => meta,
                     };
+                    apply_client_loudness_fallback(&mut final_meta, &decoded);
+                    cache.update_cached_meta(&final_meta);
                     st.decks[a].track = Some(Arc::clone(&decoded));
                     if let Some(rec) = st.recorder.as_mut() {
                         rec.log_track(&final_meta);
@@ -2142,20 +2169,22 @@ impl NativeAudioEngine {
         }
         let state = Arc::clone(&self.state);
         let preload_gen = Arc::clone(&self.preload_gen);
-        let hint = meta.file_path.clone();
+        let cache = Arc::clone(&self.cache);
 
         thread::spawn(move || {
-            if let Ok(decoded) = fetch_and_decode(&url, &hint) {
+            if let Ok(decoded) = fetch_and_decode_cached(Some(&cache), &url, &meta) {
                 if preload_gen.load(Ordering::SeqCst) != gen {
                     return;
                 }
                 let mut st = state.lock();
                 let b = 1 - st.active_idx;
                 // Preserve richer AI downbeats/BPM/cues if update_standby_meta() arrived before decode finished!
-                let final_meta = match st.standby_pending_meta.take() {
+                let mut final_meta = match st.standby_pending_meta.take() {
                     Some(m) if m.file_path == meta.file_path => m,
                     _ => meta,
                 };
+                apply_client_loudness_fallback(&mut final_meta, &decoded);
+                cache.update_cached_meta(&final_meta);
                 if !final_meta.downbeats.is_empty() {
                     st.standby_meta_ready = true;
                 }
@@ -2413,9 +2442,9 @@ impl NativeAudioEngine {
 
         let state = Arc::clone(&self.state);
         let load_gen = Arc::clone(&self.deck_load_gens[deck_idx]);
-        let hint = meta.file_path.clone();
+        let cache = Arc::clone(&self.cache);
 
-        thread::spawn(move || match fetch_and_decode(&url, &hint) {
+        thread::spawn(move || match fetch_and_decode_cached(Some(&cache), &url, &meta) {
             Ok(decoded) => {
                 if load_gen.load(Ordering::SeqCst) != gen {
                     return;
@@ -2423,10 +2452,12 @@ impl NativeAudioEngine {
                 let sr = decoded.sample_rate as f64;
                 let max_f = decoded.total_frames.saturating_sub(1) as f64;
                 let mut st = state.lock();
-                let final_meta = match st.decks[deck_idx].manual.pending_meta.take() {
+                let mut final_meta = match st.decks[deck_idx].manual.pending_meta.take() {
                     Some(m) if m.file_path == meta.file_path => m,
                     _ => meta,
                 };
+                apply_client_loudness_fallback(&mut final_meta, &decoded);
+                cache.update_cached_meta(&final_meta);
                 let cue_sec = final_meta
                     .mix_in_sec
                     .filter(|c| c.is_finite() && *c >= 0.0 && *c < decoded.duration_sec - 2.0)
@@ -3066,6 +3097,10 @@ mod tests {
             bit_depth: 16,
             total_frames: frames,
             duration_sec: 200.0,
+            client_loudness_lufs: None,
+            client_replaygain_db: None,
+            client_true_peak_db: None,
+            client_peaks: Vec::new(),
         });
 
         st.decks[0].track = Some(Arc::clone(&dummy));
@@ -3119,6 +3154,10 @@ mod tests {
             bit_depth: 16,
             total_frames: frames,
             duration_sec: 200.0,
+            client_loudness_lufs: None,
+            client_replaygain_db: None,
+            client_true_peak_db: None,
+            client_peaks: Vec::new(),
         });
 
         st.decks[0].track = Some(Arc::clone(&dummy));
@@ -3192,6 +3231,10 @@ mod tests {
             bit_depth: 16,
             total_frames: frames,
             duration_sec: frames as f64 / sr as f64,
+            client_loudness_lufs: None,
+            client_replaygain_db: None,
+            client_true_peak_db: None,
+            client_peaks: Vec::new(),
         });
 
         st.decks[1].track = Some(track);
@@ -3240,6 +3283,10 @@ mod tests {
             bit_depth: 16,
             total_frames: frames,
             duration_sec: frames as f64 / sr as f64,
+            client_loudness_lufs: None,
+            client_replaygain_db: None,
+            client_true_peak_db: None,
+            client_peaks: Vec::new(),
         });
 
         st.decks[0].track = Some(track);

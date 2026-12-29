@@ -55,6 +55,10 @@
     midiStatus: null,
     midiProfiles: [],
     midiBrowseIdx: 0,
+    cacheOverview: null,
+    offlineSearch: "",
+    offlineFilter: "all",
+    pinPollTimer: null,
     audioSettings: null,
     engineSnap: null,
     queue: [],
@@ -243,7 +247,7 @@
       return;
     }
 
-    api(`/api/audio/analyze?path=${encodeURIComponent(track.file_path)}`)
+    fetchOrLoadCachedAnalysis(track.file_path, deckIdx)
       .then((data) => {
         if (!data) return;
         Object.assign(track, {
@@ -262,6 +266,7 @@
         });
         if (window.DeckarrDJ) window.DeckarrDJ.setDeckAnalysis(deckIdx, track, data);
         invoke("dj_update_deck_meta", { deckIdx, meta: buildTrackMeta(track, -1) }).catch(() => {});
+        refreshCacheOverview(true);
       })
       .catch(() => {});
   }
@@ -296,10 +301,99 @@
     }
   }
 
+  function formatBytesShort(bytes) {
+    const b = Number(bytes) || 0;
+    if (b >= 1024 ** 3) return `${(b / 1024 ** 3).toFixed(2)} GB`;
+    if (b >= 1024 ** 2) return `${(b / 1024 ** 2).toFixed(1)} MB`;
+    if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
+    return `${b} B`;
+  }
+
+  async function refreshCacheOverview(silent = true) {
+    if (!invoke) return null;
+    try {
+      const ov = await invoke("get_cache_overview");
+      appState.cacheOverview = ov;
+      const b = document.getElementById("badge-offline");
+      if (b) b.textContent = String(ov.total_tracks || 0);
+      updateServerStatusUI();
+
+      if (appState.pinPollTimer) {
+        clearTimeout(appState.pinPollTimer);
+        appState.pinPollTimer = null;
+      }
+      if (ov.pin_job && ov.pin_job.running) {
+        appState.pinPollTimer = setTimeout(() => {
+          refreshCacheOverview(true).then(() => {
+            if (appState.activeView === "offline") renderCurrentView();
+          });
+        }, 1200);
+      }
+      if (!silent && appState.activeView === "offline") renderCurrentView();
+      return ov;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function pinCollectionOffline(collectionId, kind, name, rawTracks) {
+    if (!invoke) return;
+    const valid = (rawTracks || []).filter((t) => t && t.file_path).slice(0, 200);
+    if (!valid.length) return toast("Geen tracks gevonden om offline op te slaan.", "info");
+    const specs = valid.map((t) => ({
+      url: serverAbsUrl(`/api/audio/preview?path=${encodeURIComponent(t.file_path)}`),
+      analysis_url: serverAbsUrl(`/api/audio/analyze?path=${encodeURIComponent(t.file_path)}`),
+      meta: buildTrackMeta(t, -1),
+    }));
+    try {
+      await invoke("start_pin_collection", { collectionId, kind, name, tracks: specs });
+      toast(`📌 Offline download gestart: ${name} (${specs.length} track${specs.length === 1 ? "" : "s"})`, "success");
+      await refreshCacheOverview(false);
+    } catch (err) {
+      toast(`Offline pin fout: ${err}`, "error");
+    }
+  }
+
+  async function fetchOrLoadCachedAnalysis(filePath, deckIdx = 0) {
+    const offlineMode = Boolean(appState.cacheOverview?.settings?.offline_mode);
+    if (!offlineMode && appState.serverConnected) {
+      try {
+        const data = await api(`/api/audio/analyze?path=${encodeURIComponent(filePath)}`);
+        if (data) {
+          if (invoke) invoke("save_cached_analysis", { filePath, analysis: data }).catch(() => {});
+          return data;
+        }
+      } catch (_) {}
+    }
+    if (invoke) {
+      try {
+        const cached = await invoke("get_cached_analysis", { filePath });
+        if (cached && typeof cached === "object") return cached;
+      } catch (_) {}
+      // Client-side Rust waveform peaks fallback when completely offline without server analysis!
+      try {
+        await new Promise((r) => setTimeout(r, 350));
+        const peaks = await invoke("get_deck_peaks", { deckIdx });
+        if (Array.isArray(peaks) && peaks.length >= 64) {
+          return { peaks, segments: [], downbeats: [] };
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
   function updateServerStatusUI() {
     const dot = document.getElementById("server-dot");
     const txt = document.getElementById("server-status-text");
     if (!dot || !txt) return;
+    if (appState.cacheOverview?.settings?.offline_mode) {
+      dot.className = "dot online";
+      dot.style.background = "var(--warn)";
+      txt.textContent = `Offline Mode (${appState.cacheOverview.total_tracks || 0})`;
+      txt.title = "Lokale Offline Bibliotheek actief";
+      return;
+    }
+    dot.style.background = "";
     if (appState.serverConnected) {
       dot.className = "dot online";
       txt.textContent = `Deckarr v${appState.serverVersion || "?"}`;
@@ -455,10 +549,11 @@
     pushWindowsMediaControls(track, true, false);
     if (appState.activeView === "queue" || appState.activeView === "loose") renderCurrentView();
 
-    // Fetch full waveform peaks + AI segments + downbeats + ReplayGain + BPM/Key
+    // Fetch full waveform peaks + AI segments + downbeats + ReplayGain (with Offline Cache & Rust fallback!)
     try {
-      const data = await api(`/api/audio/analyze?path=${encodeURIComponent(track.file_path)}`);
-      if (seq !== appState.requestSeq) return;
+      const activeDeck = appState.engineSnap?.active_deck ?? 0;
+      const data = await fetchOrLoadCachedAnalysis(track.file_path, activeDeck);
+      if (!data || seq !== appState.requestSeq) return;
       appState.activeAnalysis = {
         ...data,
         is_mixed_album: Boolean(track.is_mixed_album),
@@ -481,11 +576,11 @@
         await invoke("update_active_meta", { meta: buildTrackMeta(track, idx) });
       }
       if (window.DeckarrDJ) {
-        const activeDeck = appState.engineSnap?.active_deck ?? 0;
         window.DeckarrDJ.setDeckAnalysis(activeDeck, track, appState.activeAnalysis);
       }
       updatePlayerHeaderUI(track);
       drawWaveform();
+      refreshCacheOverview(true);
       if (appState.activeView === "queue") {
         refreshDesktopDjSuggestions(false);
       }
@@ -1480,10 +1575,16 @@
       renderQueueView(titleEl, subEl, actionsEl, container);
       return;
     }
+    if (view === "offline") {
+      renderOfflineCacheView(titleEl, subEl, actionsEl, container);
+      return;
+    }
 
-    if (!appState.serverConnected) {
-      titleEl.textContent = "Verbind met je Deckarr-server";
-      subEl.textContent = "Vul het adres van je TrueNAS Deckarr-server in om je bibliotheek te openen.";
+    if (!appState.serverConnected || appState.cacheOverview?.settings?.offline_mode) {
+      titleEl.textContent = appState.cacheOverview?.settings?.offline_mode ? "Offline Mode actief" : "Verbind met je Deckarr-server";
+      subEl.textContent = appState.cacheOverview?.settings?.offline_mode
+        ? "Je speelt direct vanuit je lokale Offline Bibliotheek — geen server nodig."
+        : "Vul het adres van je TrueNAS Deckarr-server in of open je Offline Bibliotheek.";
       renderConnectPrompt(container);
       return;
     }
@@ -1504,6 +1605,305 @@
     }
 
     renderLibraryGridView(view, titleEl, subEl, actionsEl, container);
+  }
+
+  async function renderOfflineCacheView(titleEl, subEl, actionsEl, container) {
+    titleEl.textContent = "Offline Bibliotheek & Smart Cache";
+    subEl.textContent = "Speel gecachte tracks, gepinde Smart Crates, albums & DJ Sets 100% offline af met WASAPI & Dual-Deck DJ Mode.";
+    actionsEl.innerHTML = `<button class="btn" id="btn-refresh-cache">&#8635; Vernieuwen</button>`;
+    document.getElementById("btn-refresh-cache").onclick = () => refreshCacheOverview(false);
+
+    const ov = (await refreshCacheOverview(true)) || appState.cacheOverview;
+    if (!ov) {
+      container.innerHTML = `<div class="empty-state">Offline Cache is alleen beschikbaar in de Desktop Player.</div>`;
+      return;
+    }
+
+    const s = ov.settings || {};
+    const maxBytes = Math.max(1, ov.max_bytes || 20 * 1024 ** 3);
+    const pinPct = Math.min(100, ((ov.pinned_bytes || 0) / maxBytes) * 100);
+    const autoPct = Math.min(100 - pinPct, ((ov.auto_bytes || 0) / maxBytes) * 100);
+
+    const pj = ov.pin_job || {};
+    const pinBannerHtml = pj.running
+      ? `
+        <div class="offline-pin-banner">
+          <div>
+            <strong>&#128204; Offline downloaden: ${esc(pj.collection_name)}</strong>
+            <div class="muted small">${pj.done} / ${pj.total} tracks (${formatBytesShort(pj.bytes_downloaded)} gedownload${pj.skipped ? `, ${pj.skipped} al in cache` : ""}) — ${esc(pj.current_track || "")}</div>
+          </div>
+          <button class="btn btn-sm" id="btn-cancel-pin">Annuleer</button>
+        </div>
+      `
+      : "";
+
+    const colsHtml = (ov.collections || []).length
+      ? `
+        <div class="panel">
+          <h2>&#128204; Gepinde Collecties (Offline Klaar)</h2>
+          <div class="offline-col-grid">
+            ${ov.collections
+              .map((c) => {
+                const cachedCount = (c.track_paths || []).filter((fp) =>
+                  (ov.tracks || []).some((t) => t.file_path === fp)
+                ).length;
+                const kindLbl = c.kind === "crate" ? "📦 Smart Crate" : c.kind === "djset" ? "📡 DJ Set" : "💿 Album";
+                return `
+                  <div class="offline-col-card">
+                    <div>
+                      <div style="font-weight:700;">${esc(c.name)}</div>
+                      <div class="muted small">${kindLbl} • ${cachedCount} / ${(c.track_paths || []).length} tracks lokaal</div>
+                    </div>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                      <button class="btn btn-primary btn-sm" data-play-col="${esc(c.id)}">&#9654; Speel</button>
+                      <button class="btn btn-sm" data-mix-col="${esc(c.id)}">&#127899; Mix Offline</button>
+                      <button class="btn btn-sm" data-unpin-col="${esc(c.id)}">Unpin</button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        </div>
+      `
+      : "";
+
+    const q = (appState.offlineSearch || "").trim().toLowerCase();
+    const filteredTracks = (ov.tracks || []).filter((e) => {
+      if (appState.offlineFilter === "pinned" && !e.pinned) return false;
+      if (appState.offlineFilter === "auto" && e.pinned) return false;
+      if (q) {
+        const hay = `${e.meta?.artist || ""} ${e.meta?.title || ""} ${e.meta?.label || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    container.innerHTML = `
+      ${pinBannerHtml}
+      <div class="settings-grid">
+        <div class="panel">
+          <h2>&#128190; Smart Cache &amp; Offline Mode</h2>
+          <div class="toggle-row">
+            <div>
+              <strong>Offline Mode (Geen server-verkeer)</strong>
+              <span>Speel direct vanuit je lokale SSD-cache zonder verbinding met je TrueNAS-server.</span>
+            </div>
+            <input type="checkbox" id="chk-offline-mode" ${s.offline_mode ? "checked" : ""} />
+          </div>
+          <div class="toggle-row">
+            <div>
+              <strong>Keep Played Music (Automatische Cache)</strong>
+              <span>Bewaart automatisch afgespeelde FLAC/MP3 tracks + AI TrackSense analyse lokaal tot de GB-limiet.</span>
+            </div>
+            <input type="checkbox" id="chk-keep-played" ${s.keep_played ? "checked" : ""} />
+          </div>
+          <div class="field" style="margin-top:10px;">
+            <label>Maximale Cache-limiet: <strong id="lbl-cache-gb">${Math.round(s.max_gb || 20)} GB</strong></label>
+            <input type="range" id="sl-cache-gb" min="2" max="100" step="2" value="${Math.round(s.max_gb || 20)}" style="width:100%;accent-color:var(--accent);" />
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>&#128202; Lokale Opslag</h2>
+          <div style="display:flex;justify-content:space-between;font-size:0.84rem;font-weight:600;">
+            <span>${formatBytesShort(ov.total_bytes)} gebruikt</span>
+            <span class="muted">Limiet: ${Math.round(s.max_gb || 20)} GB</span>
+          </div>
+          <div class="cache-meter-track">
+            <div class="cache-meter-pinned" style="width:${pinPct.toFixed(1)}%"></div>
+            <div class="cache-meter-auto" style="width:${autoPct.toFixed(1)}%"></div>
+          </div>
+          <div class="muted small" style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span>&#128204; Gepind: ${ov.pinned_tracks} tracks (${formatBytesShort(ov.pinned_bytes)})</span>
+            <span>&#128338; Auto-Cache: ${ov.auto_cached_tracks} tracks (${formatBytesShort(ov.auto_bytes)})</span>
+          </div>
+          <div class="muted small" style="margin-top:8px;word-break:break-all;">Map: <code>${esc(ov.cache_dir)}</code></div>
+          <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+            <button class="btn btn-sm" id="btn-clear-auto">Wis Auto-Cache (houd gepinde)</button>
+            <button class="btn btn-sm" id="btn-clear-all" style="border-color:rgba(248,113,113,0.5);color:var(--danger);">Wis volledige cache</button>
+          </div>
+        </div>
+      </div>
+
+      ${colsHtml}
+
+      <div class="panel">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+          <h2 style="margin:0;">&#127925; Lokale Offline Tracks (${filteredTracks.length})</h2>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <input class="input" id="offline-search" placeholder="Zoek offline track..." value="${esc(appState.offlineSearch)}" style="width:190px;" />
+            <button class="btn btn-sm ${appState.offlineFilter === "all" ? "btn-primary" : ""}" data-off-f="all">Alle (${ov.total_tracks})</button>
+            <button class="btn btn-sm ${appState.offlineFilter === "pinned" ? "btn-primary" : ""}" data-off-f="pinned">Gepind (${ov.pinned_tracks})</button>
+            <button class="btn btn-sm ${appState.offlineFilter === "auto" ? "btn-primary" : ""}" data-off-f="auto">Auto (${ov.auto_cached_tracks})</button>
+            ${filteredTracks.length ? `<button class="btn btn-primary btn-sm" id="btn-offline-automix">&#127899; Mix Offline</button>` : ""}
+          </div>
+        </div>
+        ${
+          filteredTracks.length
+            ? `<table class="track-table">
+                <thead>
+                  <tr>
+                    <th style="width:38px;"></th>
+                    <th>Track</th>
+                    <th style="width:82px;">BPM</th>
+                    <th style="width:68px;">Key</th>
+                    <th style="width:84px;">Grootte</th>
+                    <th style="width:130px;">Decks / Pin</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filteredTracks
+                    .slice(0, 300)
+                    .map((e, i) => {
+                      const m = e.meta || {};
+                      return `
+                        <tr data-off-idx="${i}" style="cursor:pointer;">
+                          <td>&#9654;</td>
+                          <td><strong>${esc(m.label || m.title || e.file_path)}</strong> ${e.has_analysis ? `<span class="badge" title="AI TrackSense offline gecached">AI ✓</span>` : ""}</td>
+                          <td>${m.bpm ? `<span class="badge accent">${Math.round(m.bpm)}</span>` : `<span class="muted">—</span>`}</td>
+                          <td>${m.camelot_key ? `<span class="badge purple">${esc(m.camelot_key)}</span>` : `<span class="muted">—</span>`}</td>
+                          <td class="muted">${formatBytesShort(e.size_bytes)}</td>
+                          <td style="white-space:nowrap;">
+                            <button class="deck-load-btn load-a" data-off-a="${i}" title="Laad in Deck A">A</button>
+                            <button class="deck-load-btn load-b" data-off-b="${i}" title="Laad in Deck B">B</button>
+                            <button class="q-mini-btn ${e.pinned ? "primary" : ""}" data-off-pin="${i}" title="${e.pinned ? "Losmaken" : "Pin permanent offline"}">${e.pinned ? "📌" : "Pin"}</button>
+                          </td>
+                        </tr>`;
+                    })
+                    .join("")}
+                </tbody>
+              </table>`
+            : `<div class="empty-state">Nog geen tracks in de offline cache. Speel tracks af met <strong>Keep Played Music</strong> aan of klik op <strong>📌 Pin Offline</strong> bij een Smart Crate, Album of DJ Set!</div>`
+        }
+      </div>
+    `;
+
+    const saveCacheCfg = async (patch) => {
+      const next = { ...s, ...patch };
+      appState.cacheOverview = await invoke("update_cache_settings", { settings: next });
+      updateServerStatusUI();
+      renderCurrentView();
+    };
+    document.getElementById("chk-offline-mode").onchange = (e) => saveCacheCfg({ offline_mode: e.target.checked });
+    document.getElementById("chk-keep-played").onchange = (e) => saveCacheCfg({ keep_played: e.target.checked });
+    const slGb = document.getElementById("sl-cache-gb");
+    slGb.oninput = () => {
+      document.getElementById("lbl-cache-gb").textContent = `${slGb.value} GB`;
+    };
+    slGb.onchange = () => saveCacheCfg({ max_gb: parseFloat(slGb.value) });
+
+    const cancelBtn = document.getElementById("btn-cancel-pin");
+    if (cancelBtn) {
+      cancelBtn.onclick = async () => {
+        await invoke("cancel_pin_job");
+        toast("Offline download wordt geannuleerd...", "info");
+      };
+    }
+    document.getElementById("btn-clear-auto").onclick = async () => {
+      appState.cacheOverview = await invoke("clear_offline_cache", { includePinned: false });
+      toast("Auto-cache gewist (gepinde collecties bewaard).", "success");
+      renderCurrentView();
+    };
+    document.getElementById("btn-clear-all").onclick = async () => {
+      if (!window.confirm("Weet je zeker dat je ALLE offline gecachte en gepinde bestanden van je schijf wilt verwijderen?")) return;
+      appState.cacheOverview = await invoke("clear_offline_cache", { includePinned: true });
+      toast("Volledige offline cache gewist.", "info");
+      renderCurrentView();
+    };
+
+    const entryToQueueItem = (e) => ({
+      ...(e.meta || {}),
+      file_path: e.file_path,
+      label: e.meta?.label || `${e.meta?.artist || ""} — ${e.meta?.title || e.file_path}`,
+    });
+
+    const getCollectionTracks = (colId) => {
+      const col = (ov.collections || []).find((c) => c.id === colId);
+      if (!col) return [];
+      const byPath = new Map((ov.tracks || []).map((t) => [t.file_path, t]));
+      return (col.track_paths || []).map((fp) => byPath.get(fp)).filter(Boolean).map(entryToQueueItem);
+    };
+
+    container.querySelectorAll("[data-play-col]").forEach((btn) => {
+      btn.onclick = () => {
+        const q = getCollectionTracks(btn.dataset.playCol);
+        if (q.length) playQueue(q, 0);
+      };
+    });
+    container.querySelectorAll("[data-mix-col]").forEach((btn) => {
+      btn.onclick = async () => {
+        const q = getCollectionTracks(btn.dataset.mixCol);
+        if (!q.length) return;
+        await syncAudioSettings({ mode: "automix", auto_dj: false });
+        playQueue(q, 0);
+        toast(`🎛 Offline DJ Mix gestart (${q.length} tracks)`, "success");
+      };
+    });
+    container.querySelectorAll("[data-unpin-col]").forEach((btn) => {
+      btn.onclick = async () => {
+        appState.cacheOverview = await invoke("unpin_collection", {
+          collectionId: btn.dataset.unpinCol,
+          deleteUnpinnedFiles: false,
+        });
+        toast("Collectie losgemaakt (bestanden blijven in auto-cache tot budget vol is).", "info");
+        renderCurrentView();
+      };
+    });
+
+    document.getElementById("offline-search").oninput = (e) => {
+      appState.offlineSearch = e.target.value;
+      renderCurrentView();
+    };
+    container.querySelectorAll("[data-off-f]").forEach((btn) => {
+      btn.onclick = () => {
+        appState.offlineFilter = btn.dataset.offF;
+        renderCurrentView();
+      };
+    });
+    const mixAllBtn = document.getElementById("btn-offline-automix");
+    if (mixAllBtn) {
+      mixAllBtn.onclick = async () => {
+        const q = filteredTracks.map(entryToQueueItem);
+        await syncAudioSettings({ mode: "automix", auto_dj: false });
+        playQueue(q, 0);
+        toast(`🎛 Offline Automix gestart (${q.length} lokale tracks)`, "success");
+      };
+    }
+
+    container.querySelectorAll("tr[data-off-idx]").forEach((tr) => {
+      tr.onclick = (e) => {
+        if (e.target.closest("[data-off-a], [data-off-b], [data-off-pin]")) return;
+        const i = parseInt(tr.dataset.offIdx, 10);
+        playQueue(filteredTracks.map(entryToQueueItem), i);
+      };
+    });
+    container.querySelectorAll("[data-off-a]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const item = filteredTracks[parseInt(btn.dataset.offA, 10)];
+        if (item) loadTrackIntoDeck(0, entryToQueueItem(item));
+      };
+    });
+    container.querySelectorAll("[data-off-b]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const item = filteredTracks[parseInt(btn.dataset.offB, 10)];
+        if (item) loadTrackIntoDeck(1, entryToQueueItem(item));
+      };
+    });
+    container.querySelectorAll("[data-off-pin]").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const item = filteredTracks[parseInt(btn.dataset.offPin, 10)];
+        if (!item) return;
+        appState.cacheOverview = await invoke("set_track_pinned", {
+          filePath: item.file_path,
+          pinned: !item.pinned,
+        });
+        renderCurrentView();
+      };
+    });
   }
 
   async function renderDesktopDjSetsView(titleEl, subEl, actionsEl, container) {
@@ -1544,6 +1944,7 @@
                 <td style="white-space:nowrap;">
                   <button class="deck-load-btn load-a" data-djs-a="${i}" title="Laad in Deck A">A</button>
                   <button class="deck-load-btn load-b" data-djs-b="${i}" title="Laad in Deck B">B</button>
+                  <button class="q-mini-btn" data-djs-pin="${i}" title="Pin deze DJ Set voor Offline gebruik">&#128204;</button>
                 </td>
               </tr>`
               )
@@ -1566,9 +1967,16 @@
 
     container.querySelectorAll("tr[data-djs-idx]").forEach((tr) => {
       tr.onclick = (e) => {
-        if (e.target.closest("[data-djs-a], [data-djs-b]")) return;
+        if (e.target.closest("[data-djs-a], [data-djs-b], [data-djs-pin]")) return;
         const i = parseInt(tr.dataset.djsIdx, 10);
         if (playable[i]) playQueue([toQueueItem(playable[i])], 0);
+      };
+    });
+    container.querySelectorAll("[data-djs-pin]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const s = playable[parseInt(btn.dataset.djsPin, 10)];
+        if (s) pinCollectionOffline(`djset:${s.id}`, "djset", `${s.uploader || "DJ Set"} — ${s.title}`, [toQueueItem(s)]);
       };
     });
     container.querySelectorAll("[data-djs-a]").forEach((btn) => {
@@ -1598,8 +2006,9 @@
           <label>Deckarr Server URL</label>
           <input class="input" id="quick-server-url" style="width:100%;" placeholder="http://truenas.local:8687" value="${esc(appState.serverUrl)}" />
         </div>
-        <div style="display:flex;gap:10px;margin-top:14px;">
+        <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;">
           <button class="btn btn-primary" id="btn-quick-connect">Verbinden</button>
+          ${appState.cacheOverview && appState.cacheOverview.total_tracks > 0 ? `<button class="btn btn-primary" id="btn-open-offline-now">&#128190; Open Offline Bibliotheek (${appState.cacheOverview.total_tracks})</button>` : ""}
           <button class="btn" id="btn-open-audio-first">&#128266; Audio / DAC instellen</button>
         </div>
       </div>
@@ -1607,6 +2016,8 @@
     document.getElementById("btn-quick-connect").onclick = () => {
       connectServer(document.getElementById("quick-server-url").value);
     };
+    const offNowBtn = document.getElementById("btn-open-offline-now");
+    if (offNowBtn) offNowBtn.onclick = () => switchView("offline");
     document.getElementById("quick-server-url").onkeydown = (e) => {
       if (e.key === "Enter") connectServer(e.target.value);
     };
@@ -1730,6 +2141,7 @@
               </div>
               <div style="display:flex;gap:8px;">
                 <button class="btn btn-primary btn-sm" data-play-rel="${r.id}">&#9654; Speel album</button>
+                <button class="btn btn-sm" data-pin-rel="${r.id}" data-pin-title="${esc(r.title)}" title="Pin dit hele album voor offline weergave">&#128204; Pin Offline</button>
                 <button class="btn btn-sm" data-toggle-rel="${r.id}">Tracklist &#9662;</button>
               </div>
             </div>
@@ -1766,6 +2178,22 @@
             const q = await inspectAndBuildQueue(rid);
             if (q.length) await playQueue(q, 0);
             else toast("Geen audiobestanden gevonden in dit album.", "error");
+          } catch (err) {
+            toast(`Fout: ${err}`, "error");
+          } finally {
+            btn.disabled = false;
+          }
+        };
+      });
+
+      container.querySelectorAll("[data-pin-rel]").forEach((btn) => {
+        btn.onclick = async () => {
+          const rid = parseInt(btn.dataset.pinRel, 10);
+          const rtitle = btn.dataset.pinTitle || `Album #${rid}`;
+          btn.disabled = true;
+          try {
+            const q = await inspectAndBuildQueue(rid);
+            if (q.length) await pinCollectionOffline(`album:${rid}`, "album", rtitle, q);
           } catch (err) {
             toast(`Fout: ${err}`, "error");
           } finally {
@@ -1941,6 +2369,7 @@
         <option value="7-8" ${appState.looseEnergy === "7-8" ? "selected" : ""}>⚡ 7–8 Club</option>
         <option value="9-10" ${appState.looseEnergy === "9-10" ? "selected" : ""}>⚡ 9–10 Peak</option>
       </select>
+      <button class="btn" id="btn-loose-pin" title="Pin actieve Smart Crate of gefilterde tracks voor offline afspelen">&#128204; Pin Offline</button>
       <button class="btn btn-primary" id="btn-loose-dj">&#127911; Mix Selectie</button>
     `;
 
@@ -1950,6 +2379,14 @@
     document.getElementById("loose-bmax").oninput = (e) => { appState.looseBpmMax = e.target.value; repaint(); };
     document.getElementById("loose-key").oninput = (e) => { appState.looseKey = e.target.value; repaint(); };
     document.getElementById("loose-energy").onchange = (e) => { appState.looseEnergy = e.target.value; repaint(); };
+    document.getElementById("btn-loose-pin").onclick = () => {
+      const list = getFilteredLoose().slice(0, 150).map(mapLooseToQueueItem);
+      if (!list.length) return toast("Geen tracks in selectie.", "info");
+      const activeCrate = appState.smartCrates.find((c) => c.id === appState.activeSmartCrateId) || null;
+      const colId = activeCrate ? `crate:${activeCrate.id}` : `crate:selection-${Date.now()}`;
+      const colName = activeCrate ? `${activeCrate.icon || "📦"} ${activeCrate.name}` : `Loose Selectie (${list.length})`;
+      pinCollectionOffline(colId, "crate", colName, list);
+    };
     document.getElementById("btn-loose-dj").onclick = async () => {
       const list = getFilteredLoose();
       if (!list.length) return;
@@ -3014,7 +3451,7 @@
       muteBtn.innerHTML = appState.audioSettings.muted ? "&#128263;" : "&#128266;";
       updateModePill();
       await invoke("update_audio_settings", { settings: appState.audioSettings }).catch(() => {});
-      await Promise.all([refreshDevices(), refreshMidiState()]);
+      await Promise.all([refreshDevices(), refreshMidiState(), refreshCacheOverview(true)]);
     }
 
     // Subscribe to Rust engine & Windows SMTC / System Tray events
@@ -3119,7 +3556,10 @@
 
     pollEngineLoop();
 
-    if (appState.serverUrl) {
+    if (appState.cacheOverview?.settings?.offline_mode) {
+      updateServerStatusUI();
+      switchView("offline");
+    } else if (appState.serverUrl) {
       await connectServer(appState.serverUrl, true);
     } else {
       updateServerStatusUI();

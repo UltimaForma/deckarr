@@ -1,4 +1,5 @@
 mod audio;
+mod cache;
 mod media;
 mod midi;
 
@@ -18,6 +19,7 @@ use crate::audio::wasapi_out::list_output_devices;
 use crate::audio::{
     AudioDeviceInfo, AudioSettings, EngineStateSnapshot, OutputStatus, RecordingSummary, TrackMeta,
 };
+use crate::cache::{CacheOverview, CacheSettings, OfflineCacheManager, PinJobStatus, PinTrackSpec};
 use crate::media::WindowsMediaBridge;
 use crate::midi::{
     list_midi_devices as scan_midi_devices, MidiDeviceInfo, MidiManager, MidiProfile, MidiStatus,
@@ -26,6 +28,7 @@ use crate::midi::{
 
 struct AppState {
     engine: Arc<NativeAudioEngine>,
+    cache: Arc<OfflineCacheManager>,
     midi: Arc<MidiManager>,
     http: reqwest::blocking::Client,
     media: Arc<parking_lot::Mutex<Option<WindowsMediaBridge>>>,
@@ -367,6 +370,74 @@ fn cancel_midi_learn(state: State<'_, AppState>) -> MidiStatus {
     state.midi.cancel_learn()
 }
 
+// ============================================================================
+// Offline Mode & Smart Cache Commands
+// ============================================================================
+
+#[tauri::command]
+fn get_cache_overview(state: State<'_, AppState>) -> CacheOverview {
+    state.cache.overview()
+}
+
+#[tauri::command]
+fn update_cache_settings(state: State<'_, AppState>, settings: CacheSettings) -> CacheOverview {
+    state.cache.update_settings(settings)
+}
+
+#[tauri::command]
+fn set_track_pinned(state: State<'_, AppState>, file_path: String, pinned: bool) -> CacheOverview {
+    state.cache.set_track_pinned(&file_path, pinned)
+}
+
+#[tauri::command]
+fn start_pin_collection(
+    state: State<'_, AppState>,
+    collection_id: String,
+    kind: String,
+    name: String,
+    tracks: Vec<PinTrackSpec>,
+) -> Result<PinJobStatus, String> {
+    state
+        .cache
+        .start_pin_collection(collection_id, kind, name, tracks)
+}
+
+#[tauri::command]
+fn cancel_pin_job(state: State<'_, AppState>) {
+    state.cache.cancel_pin_job();
+}
+
+#[tauri::command]
+fn unpin_collection(
+    state: State<'_, AppState>,
+    collection_id: String,
+    delete_unpinned_files: bool,
+) -> CacheOverview {
+    state
+        .cache
+        .unpin_collection(&collection_id, delete_unpinned_files)
+}
+
+#[tauri::command]
+fn clear_offline_cache(state: State<'_, AppState>, include_pinned: bool) -> CacheOverview {
+    state.cache.clear_cache(include_pinned)
+}
+
+#[tauri::command]
+fn save_cached_analysis(state: State<'_, AppState>, file_path: String, analysis: Value) {
+    state.cache.save_analysis_json(&file_path, &analysis);
+}
+
+#[tauri::command]
+fn get_cached_analysis(state: State<'_, AppState>, file_path: String) -> Option<Value> {
+    state.cache.load_analysis_json(&file_path)
+}
+
+#[tauri::command]
+fn get_deck_peaks(state: State<'_, AppState>, deck_idx: usize) -> Vec<f32> {
+    state.engine.get_deck_peaks(deck_idx)
+}
+
 #[derive(Debug, Deserialize)]
 struct MediaUpdatePayload {
     title: String,
@@ -477,7 +548,8 @@ fn setup_system_tray(app: &AppHandle) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let engine = Arc::new(NativeAudioEngine::new());
+    let cache = OfflineCacheManager::new();
+    let engine = Arc::new(NativeAudioEngine::new(Arc::clone(&cache)));
     let midi_profiles_dir = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .map(|d| d.join("Deckarr").join("midi_profiles"));
@@ -499,6 +571,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState {
             engine,
+            cache,
             midi,
             http,
             media: media_holder,
@@ -612,7 +685,17 @@ pub fn run() {
             set_active_midi_profile,
             save_midi_profile,
             start_midi_learn,
-            cancel_midi_learn
+            cancel_midi_learn,
+            get_cache_overview,
+            update_cache_settings,
+            set_track_pinned,
+            start_pin_collection,
+            cancel_pin_job,
+            unpin_collection,
+            clear_offline_cache,
+            save_cached_analysis,
+            get_cached_analysis,
+            get_deck_peaks
         ])
         .run(tauri::generate_context!())
         .expect("error while running Deckarr Desktop Player");

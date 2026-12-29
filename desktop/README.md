@@ -9,6 +9,8 @@ Lightweight native Windows player (Tauri v2 + Rust) for your **Deckarr Server** 
 - **1-Click Expandable Dual-Deck DJ Mode (`D`):** Switch instantly from listening player to a full Dual-Deck DJ console with 60 FPS stacked zoomed beatgrid waveforms, phase meter, Play/Cue/Beat-Sync, Pitch slider, 3-band EQ + Kill switches, bipolar Pioneer Color Filter (LPF/HPF), Channel Faders + VU meters, Crossfader (`Constant Power` / `Linear` / `Sharp Cut`), and `[A]`/`[B]` deck loading.
 - **4-Channel Master + Headphone Cue (PFL) WASAPI Routing:** Supports **4-channel DJ interfaces / Pioneer DDJ-FLX4** (`Ch 1–2 Master`, `Ch 3–4 Headphones`), **Dual-Device** (Master DAC + 2nd WASAPI headphone device with clock-drift resampler), and **Split-Mono** DJ splitter cables — with pre-master-volume `Cue ↔ Master` blend.
 - **Native USB-MIDI Controller Support (WinMM + MIDI Learn):** Built-in plug-and-play **Pioneer/AlphaTheta DDJ-FLX4** 14-bit mapping with bidirectional LED & VU meter feedback, automatic USB hot-plug reconnect, JSON custom profiles, and live **MIDI Learn**.
+- **Offline Mode & "Keep Played Music" Smart Cache:** Configurable GB disk cache automatically stores played tracks + AI TrackSense analysis locally, with 1-click **Pin Offline** for entire Smart Crates, albums, and DJ Sets plus a full offline library browser.
+- **Client-Side EBU R128 Loudness & Peak Fallback:** Automatically measures integrated LUFS ReplayGain, 4× True-Peak, and waveform peaks in Rust during Symphonia decoding whenever a track hasn't been analyzed on the server yet.
 - **Windows Integration:** Native taskbar icon, System Tray background playback, and hardware media keys via Windows SMTC.
 
 ## Building on Windows
